@@ -5,8 +5,11 @@ import {
 import { MUSCLES, bodyHtml } from './body.js';
 import { isApp, onBackButton, openStorage, shareFile } from './platform.js';
 import {
-  CHART, backupDue, chartLayout, lastDays, nearestDot, progressPoints, spanDays, suggest,
+  CHART, backupDue, chartLayout, dayTrends, lastDays, nearestDot, progressPoints, repTable, spanDays, suggest,
 } from './progress.js';
+import {
+  BARS, MEASURES, currentMax, guessBar, measurePoints, plates, saveMeasures, stall, validMeasure, warmup, weeklySets,
+} from './training.js';
 import { createStore } from './store.js';
 import {
   activeWorkout, clock, closeForgotten, deleteWorkout, duration, finishWorkout, programSection, removeSet, setsOfWorkout,
@@ -42,7 +45,8 @@ const ui = {
   draft: { weight: '', reps: '', effort: 'medium' },
   edit: null, afterEdit: null, // исправляемый подход и шторка, куда вернуться
   program: null, // программа, открытая в шторке
-  metric: 'weight', range: 0,
+  metric: 'weight', range: 0, measure: 'weight',
+  view: 'list', tableId: null, cell: null, center: false, // вид группы мышц, упражнение и ячейка в таблице
   year: now.getFullYear(), month: now.getMonth(), today: dateKey(),
 };
 
@@ -70,13 +74,15 @@ const setsOf = (id) => data.sets.filter((s) => s.exerciseId === id);
 
 // ---------- Экраны ----------
 
-function statsHtml(ex) {
+function statsHtml(ex, full) {
   const { record, maxWeight, comfort, estimated } = exerciseStats(ex, data.sets);
   const comfortText = !comfort ? '—' : comfort.weight > 0 ? `${num(comfort.weight)} кг` : `${comfort.reps} повт.`;
-  return `<dl class="stats">
+  const max = full && currentMax(setsOf(ex.id));
+  return `<dl class="stats${max ? ' four' : ''}">
     <div><dt>Рекорд</dt><dd>${record ? setText(record) : '—'}</dd></div>
     <div><dt>Макс. вес</dt><dd>${maxWeight ? `${num(maxWeight)} кг` : '—'}</dd></div>
     <div><dt>Комфортный</dt><dd>${estimated ? '≈ ' : ''}${comfortText}</dd></div>
+    ${max ? `<div><dt>Максимум на раз</dt><dd>≈ ${num(max)} кг</dd></div>` : ''}
   </dl>`;
 }
 
@@ -90,13 +96,30 @@ function trainScreen() {
   return `<header><h1>Упражнения</h1></header>
     ${bodyHtml(selected)}
     ${chipsHtml('muscle', selected)}
-    ${!muscle ? '<p class="hint">Нажми на мышцу, чтобы открыть её упражнения.</p>' : `
+    ${!muscle ? `<p class="hint">Нажми на мышцу, чтобы открыть её упражнения.</p>${weekHtml()}` : `
     <section>
       <div class="row"><h2>${muscle.name}</h2><button type="button" class="link" data-act="new-exercise" data-id="${muscle.id}">Добавить упражнение</button></div>
-      ${list.map((e) => `<button type="button" class="card" data-act="open" data-id="${esc(e.id)}">
-        <strong>${esc(e.name)}</strong>${statsHtml(e)}</button>`).join('')
+      ${list.length ? segments('view', [['list', 'Список'], ['table', 'Таблица']], ui.view) : ''}
+      ${list.length && ui.view === 'table' ? tableHtml(list) : list.map((e) => `<button type="button" class="card" data-act="open" data-id="${esc(e.id)}">
+        <strong>${esc(e.name)}</strong>${stallOf(e) ? `<span class="badge">Нет роста ${weeksText(stallOf(e).weeks)}</span>` : ''}${statsHtml(e)}</button>`).join('')
         || '<p class="hint">Здесь пока пусто. Добавь первое упражнение, и появятся рекорд и рабочие веса.</p>'}
     </section>`}`;
+}
+
+const stallOf = (ex) => stall(setsOf(ex.id), currentDay());
+const weeksText = (n) => plural(n, 'неделю', 'недели', 'недель');
+
+/** Подходы за неделю. Черта на полосе — 10 подходов, вся полоса — 20. */
+function weekHtml() {
+  if (!data.sets.length) return '';
+  const week = weeklySets(data, ui.today);
+  return `<section><h2>Подходы за неделю</h2>
+    <div class="panel week-sets">${MUSCLES.map((m) => {
+      const { now, before } = week[m.id] ?? { now: 0, before: 0 };
+      return `<button type="button" data-act="muscle" data-id="${m.id}" aria-label="${m.name}: ${plural(now, 'подход', 'подхода', 'подходов')}, на прошлой неделе ${before}">
+        <span>${m.name}</span><span class="load"><i style="width:${Math.min(100, now * 5)}%"></i></span><b>${now}</b><small>было ${before}</small></button>`;
+    }).join('')}</div>
+    <p class="hint">С понедельника, рядом прошлая неделя. Обычный ориентир для роста: 10–20 подходов на мышцу, черта отмечает 10. Лёгкая разминка не считается.</p></section>`;
 }
 
 const setRow = (s, i, removable) => `<li><button type="button" class="set" data-act="edit-set" data-id="${esc(s.id)}" aria-label="Исправить подход ${i + 1}: ${setText(s)}">
@@ -117,7 +140,9 @@ function setFields(d, prefix) {
 
 /** Форма записи подхода: одна и та же в упражнении и в тренировке. */
 const setForm = (ex, number) => `<form id="set-form" data-id="${esc(ex.id)}" novalidate>
-      <h2>Подход ${number}</h2>
+      <div class="row"><h2>Подход ${number}</h2><span class="tools"><button type="button" class="link" data-act="warmup" data-id="${esc(ex.id)}">Разминка</button>
+        <button type="button" class="link" data-act="note" data-id="${esc(ex.id)}">Заметка</button></span></div>
+      ${ex.note ? `<p class="note">${esc(ex.note)}</p>` : ''}
       ${number === 1 ? adviceHtml(ex) : ''}
       ${setFields(ui.draft, 'f')}
       <button class="primary">Записать подход</button>
@@ -126,9 +151,17 @@ const setForm = (ex, number) => `<form id="set-form" data-id="${esc(ex.id)}" nov
 /** День, к которому относятся новые подходы: у тренировки за полночь это день её начала. */
 const currentDay = () => { const live = activeWorkout(data); return live ? workoutDay(live) : ui.today; };
 
+/** Совет на сегодня. При застое вместо «повтори» предлагаем сбросить вес. */
+function tipFor(ex) {
+  const tip = suggest(setsOf(ex.id), currentDay());
+  const stuck = stallOf(ex);
+  return stuck && tip.kind !== 'up'
+    ? { ...stuck, kind: 'down', reason: `Нет роста ${weeksText(stuck.weeks)}. Сбавь и разгонись заново.` } : tip;
+}
+
 const ADVICE = { up: 'Попробуй больше', same: 'Оставь как было', down: 'Возьми полегче' };
 function adviceHtml(ex) {
-  const tip = suggest(setsOf(ex.id), currentDay());
+  const tip = tipFor(ex);
   if (!tip) return '';
   return `<div class="advice"><p><strong>${ADVICE[tip.kind]}: ${setText(tip)}</strong>${tip.reason}</p>
     <button type="button" class="link" data-act="advice" data-id="${esc(ex.id)}">Подставить</button></div>`;
@@ -154,21 +187,26 @@ function progressHtml(ex) {
   const wide = spanDays(all) >= 90; // за короткий срок выбирать период незачем
   const points = wide ? lastDays(all, ui.range, ui.today) : all;
   const controls = `${weighted ? segments('metric', [['weight', 'Вес'], ['max', 'Максимум на раз']], metric) : ''}
-    ${wide ? segments('range', [[90, '3 месяца'], [365, 'Год'], [0, 'Всё время']], ui.range) : ''}`;
+    ${wide ? segments('range', RANGES, ui.range) : ''}`;
   if (points.length < 2) {
     return `<section><h2>Прогресс</h2>${wide ? controls : ''}<p class="hint">${wide
       ? 'За этот период меньше двух тренировок.' : 'График появится после второй тренировки с этим упражнением.'}</p></section>`;
   }
-  const { ticks, dots } = chartLayout(points, !weighted);
+  return `<section><h2>Прогресс</h2>
+    ${controls}
+    ${chartHtml(points, unit, !weighted, metric === 'max' ? ' Сколько ты примерно поднял бы на один раз. Растёт и от веса, и от повторов.' : '')}</section>`;
+}
+
+/** График с выбором точки. На экране бывает только один. */
+function chartHtml(points, unit, whole, note = '') {
+  const { ticks, dots } = chartLayout(points, whole);
   chart = { dots, unit };
   const diff = Math.round((points.at(-1).value - points[0].value) * 10) / 10;
   const since = `с ${fullDate(points[0].date)}`;
   const right = CHART.width - CHART.right, base = CHART.height - CHART.bottom;
-  return `<section><h2>Прогресс</h2>
-    ${controls}
-    <div class="panel chart">
+  return `<div class="panel chart">
       <p class="readout" role="status"></p>
-      <svg viewBox="0 0 ${CHART.width} ${CHART.height}" tabindex="0" role="img" aria-label="График: ${dots.length} дней тренировок, от ${num(points[0].value)} до ${num(points.at(-1).value)} ${unit}. Стрелки влево и вправо выбирают день.">
+      <svg viewBox="0 0 ${CHART.width} ${CHART.height}" tabindex="0" role="img" aria-label="График: ${plural(dots.length, 'день', 'дня', 'дней')}, от ${num(points[0].value)} до ${num(points.at(-1).value)} ${unit}. Стрелки влево и вправо выбирают день.">
         ${ticks.map((t) => `<line class="gridline" x1="${CHART.left}" x2="${right}" y1="${t.y}" y2="${t.y}"/><text x="${CHART.left - 8}" y="${t.y + 4}" text-anchor="end">${num(t.value)}</text>`).join('')}
         <text x="${CHART.left}" y="${CHART.height - 5}">${dayMonth(points[0].date)}</text>
         <text x="${right}" y="${CHART.height - 5}" text-anchor="end">${dayMonth(points.at(-1).date)}</text>
@@ -177,8 +215,49 @@ function progressHtml(ex) {
         ${dots.length <= 30 ? dots.map((d) => `<circle cx="${d.x}" cy="${d.y}" r="2.5"/>`).join('') : ''}
         <circle class="picked" r="5"/>
       </svg>
-      <p class="hint">${diff ? `${signed(diff)} ${unit} ${since}.` : `Без изменений ${since}.`}${metric === 'max' ? ' Сколько ты примерно поднял бы на один раз. Растёт и от веса, и от повторов.' : ''}</p>
-    </div></section>`;
+      <p class="hint">${diff ? `${signed(diff)} ${unit} ${since}.` : `Без изменений ${since}.`}${note}</p>
+    </div>`;
+}
+
+const RANGES = [[90, '3 месяца'], [365, 'Год'], [0, 'Всё время']];
+const TREND = {
+  up: ['▲', 'рост'], down: ['▼', 'спад'], same: ['=', 'без изменений'], first: ['•', 'первая тренировка'],
+};
+const trendMark = (t) => `<i class="trend ${t}" aria-hidden="true">${TREND[t][0]}</i>`;
+const dotDate = (key) => `${key.slice(8)}.${key.slice(5, 7)}`;
+
+/** Таблица одного упражнения группы: вес в разных упражнениях сравнивать нельзя. */
+function tableHtml(list) {
+  const done = list.filter((e) => data.sets.some((s) => s.exerciseId === e.id));
+  if (!done.length) return '<p class="hint">Таблица появится после первого подхода в этой группе.</p>';
+  const ex = done.find((e) => e.id === ui.tableId) ?? done[0];
+  const sets = setsOf(ex.id);
+  const wide = spanDays(dayTrends(sets)) >= 90;
+  const table = repTable(sets, wide ? ui.range : 0, ui.today);
+  const { latest } = table;
+  const picks = `<div class="chips pick" role="group" aria-label="Упражнение">${done.map((e) => {
+    const { trend } = dayTrends(setsOf(e.id)).at(-1);
+    return `<button type="button" data-act="table-exercise" data-id="${esc(e.id)}" aria-pressed="${e === ex}" aria-label="${esc(e.name)}, ${TREND[trend][1]}">${trendMark(trend)} ${esc(e.name)}</button>`;
+  }).join('')}</div>${wide ? segments('range', RANGES, ui.range) : ''}`;
+  if (!latest) return `${picks}<p class="hint">За этот период тренировок не было.</p>`;
+
+  const at = ui.cell && table.cell(ui.cell.weight, ui.cell.reps);
+  const isLatest = (c) => c.best?.date === latest.date;
+  const cellHtml = (c) => (c ? `<td><button type="button" class="cell ${c.best?.trend ?? ''}${isLatest(c) ? ' latest' : ''}" data-act="cell" data-id="${c.weight}" data-reps="${c.reps}" aria-pressed="${c === at}"
+      aria-label="${setText(c)}, ${plural(c.count, 'подход', 'подхода', 'подходов')}, ${niceDate(c.date)}${c.best ? `, ${TREND[c.best.trend][1]}` : ''}"><b>${c.best ? trendMark(c.best.trend) : ''}${c.count}</b><small>${dotDate(c.date)}</small></button></td>` : '<td></td>');
+  const versus = ({ trend, before }) => (before ? `${TREND[trend][1]}, до этого было ${setText(before)}` : `${TREND.first[1]}.`).replace(/\.?$/, '.');
+  const detail = at
+    ? `<b>${setText(at)}</b> ${plural(at.count, 'подход', 'подхода', 'подходов')}, последний ${fullDate(at.date)}. ${at.best
+      ? `Лучший подход дня ${dayMonth(at.best.date)}: ${versus(at.best)}` : 'Лучшим подходом дня не был.'}`
+    : `<b>${setText(latest.top)}</b> Лучший подход ${fullDate(latest.date)}: ${versus(latest)}`;
+  return `${picks}
+    <div class="panel table">
+      <p class="readout" role="status">${detail}</p>
+      <div class="scroll"><table><thead><tr><th scope="col">кг / повт.</th>${table.reps.map((r) => `<th scope="col">${r}</th>`).join('')}</tr></thead>
+        <tbody>${table.weights.map((w) => `<tr><th scope="row">${w ? num(w) : 'без веса'}</th>${table.reps.map((r) => cellHtml(table.cell(w, r))).join('')}</tr>`).join('')}</tbody></table></div>
+      <p class="hint legend"><span>${trendMark('up')} рост</span> <span>${trendMark('down')} спад</span> <span>${trendMark('same')} так же</span></p>
+      <p class="hint">Сила растёт, когда отметки сдвигаются вверх и вправо. В ячейке число подходов и день последнего. Рост и спад показаны для лучшего подхода дня, рамкой обведена последняя тренировка.</p>
+    </div>`;
 }
 
 /** Показывает на графике день и его значение. */
@@ -192,6 +271,13 @@ function pickDot(dot) {
   box.querySelector('.readout').innerHTML = `<b>${num(dot.value)}\u00a0${chart.unit}</b> ${fullDate(dot.date)}`;
 }
 
+function stallHtml(ex) {
+  const stuck = stallOf(ex);
+  return stuck ? `<div class="panel notice"><strong>Нет роста ${weeksText(stuck.weeks)}</strong>
+    <p class="hint">Можно сбавить до ${setText(stuck)} и за несколько тренировок вернуться к прежнему весу.${stuck.other
+      ? ` Или сменить повторы: например, ${setText(stuck.other)}.` : ''}</p></div>` : '';
+}
+
 function exerciseScreen(ex) {
   const days = byDay(setsOf(ex.id));
   const today = days.find(([d]) => d === ui.today)?.[1] ?? [];
@@ -199,7 +285,8 @@ function exerciseScreen(ex) {
   return `<header class="row"><button type="button" class="link" data-act="back">‹ Назад</button>
       <button type="button" class="link" data-act="edit-exercise">Изменить</button></header>
     <h1>${esc(ex.name)}</h1>
-    ${statsHtml(ex)}
+    ${statsHtml(ex, true)}
+    ${stallHtml(ex)}
     <div class="panel">${setForm(ex, today.length + 1)}</div>
     <section><h2>Сегодня${today.length ? `: ${plural(today.length, 'подход', 'подхода', 'подходов')}` : ''}</h2>
       ${today.length ? `<ol class="sets">${today.map((s, i) => setRow(s, i, true)).join('')}</ol>` : '<p class="hint">Подходов ещё нет.</p>'}</section>
@@ -321,7 +408,21 @@ const WEEK = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 const STATUS = { done: 'тренировка', missed: 'пропуск', planned: 'по плану', '': '' };
 const MARK = { done: '✓', missed: '✕', planned: '•', '': '' };
 
+/** Вес тела и замеры: графики только для того, что записывали. */
+function bodyLogHtml() {
+  const used = MEASURES.filter((m) => data.body.some((b) => b[m.id] !== undefined));
+  const measure = used.find((m) => m.id === ui.measure) ?? used[0];
+  const points = measure ? measurePoints(data.body, measure.id) : [];
+  return `<section><div class="row"><h2>Вес тела и замеры</h2><button type="button" class="link" data-act="measure">Записать</button></div>
+    ${used.length > 1 ? `<div class="chips pick" role="group" aria-label="Замер">${used.map((m) =>
+      `<button type="button" data-act="measure-pick" data-id="${m.id}" aria-pressed="${m === measure}">${m.name}</button>`).join('')}</div>` : ''}
+    ${points.length > 1 ? chartHtml(points, measure.unit, false)
+      : points.length ? `<p class="hint">${measure.name}: ${num(points[0].value)} ${measure.unit}, ${fullDate(points[0].date)}. График появится после второй записи.</p>`
+      : '<p class="hint">Записывай вес и объёмы раз в неделю, и будет видно, растут ли мышцы вместе с силой.</p>'}</section>`;
+}
+
 function calendarScreen() {
+  chart = null;
   const cells = monthCells(ui.year, ui.month);
   const status = Object.fromEntries(cells.filter(Boolean).map((k) => [k, dayStatus(data, k, ui.today)]));
   const count = (s) => Object.values(status).filter((v) => v === s).length;
@@ -343,6 +444,7 @@ function calendarScreen() {
     <section><h2>Дни тренировок</h2>
       <div class="week">${WEEK.map((w, i) => `<button type="button" data-act="plan" data-id="${i}" aria-pressed="${plan.includes(i)}">${w}</button>`).join('')}</div>
       <p class="hint">Если в выбранный день не было тренировки, он станет пропуском. Любой прошедший день можно исправить нажатием.</p></section>
+    ${bodyLogHtml()}
     <section><h2>Резервная копия</h2>
       <div class="two"><button type="button" class="secondary" data-act="export">Сохранить</button>
       <button type="button" class="secondary" data-act="import">Загрузить</button></div>
@@ -351,12 +453,19 @@ function calendarScreen() {
 
 function render() {
   const ex = ui.tab === 'train' && findExercise(ui.exerciseId);
-  const chips = main.querySelector('.chips')?.scrollLeft ?? 0;
+  const lanes = ['.chips', '.pick', '.table .scroll'];
+  const scrolled = lanes.map((q) => main.querySelector(q)?.scrollLeft ?? 0);
   const live = activeWorkout(data);
   main.innerHTML = ui.tab === 'calendar' ? calendarScreen()
     : ui.tab === 'workout' ? (live ? liveScreen(live) : startScreen())
     : ex ? exerciseScreen(ex) : trainScreen();
-  if (main.querySelector('.chips')) main.querySelector('.chips').scrollLeft = chips;
+  lanes.forEach((q, i) => { const el = main.querySelector(q); if (el) el.scrollLeft = scrolled[i]; });
+  const latest = ui.center && main.querySelector('.cell.latest');
+  if (latest) { // последняя тренировка не должна прятаться за краем таблицы
+    const box = main.querySelector('.table .scroll'), a = box.getBoundingClientRect(), b = latest.getBoundingClientRect();
+    box.scrollLeft += b.left - a.left - (a.width - b.width) / 2;
+  }
+  ui.center = false;
   document.querySelectorAll('[data-act="tab"]').forEach((b) =>
     b.toggleAttribute('aria-current', b.dataset.id === ui.tab));
   document.querySelector('#tab-clock').innerHTML = live ? `<small data-clock="${live.start}"></small>` : '';
@@ -430,6 +539,57 @@ function restSheet() {
     <div class="options">${options.sort((a, b) => a - b).map((s) =>
       `<button type="button" class="secondary" data-act="set-rest" data-id="${s}" aria-pressed="${s === rest}">${clock(s * 1000)}</button>`).join('')}</div>
     <button type="button" class="secondary again" data-act="set-rest" data-id="0" aria-pressed="${!rest}">Без цели</button>`);
+}
+
+function warmupSheet(id) {
+  const ex = findExercise(id);
+  ui.warm = { id, weight: parseNumber(ui.draft.weight) ? ui.draft.weight : '', bar: ex.bar ?? guessBar(ex.name) };
+  openSheet(`${sheetTitle('Разминка и блины')}
+    <p class="hint">${esc(ex.name)}</p>
+    <div class="field"><label for="w-weight">Рабочий вес, кг</label><input id="w-weight" name="warm" inputmode="decimal" autocomplete="off" placeholder="0" value="${esc(ui.warm.weight)}"></div>
+    <div id="warm-list"></div>`);
+  warmupList();
+}
+
+/** Перерисовывает только расчёт, чтобы не сбивать ввод веса. */
+function warmupList() {
+  const { bar } = ui.warm;
+  const weight = parseNumber(ui.warm.weight);
+  const side = (w) => {
+    if (!bar) return '';
+    const { side: list, rest } = plates(w, bar);
+    return `<small>${w === bar ? 'пустой гриф' : `на сторону: ${list.map(num).join(' + ') || '—'}${rest ? `, не хватает ${num(rest)}` : ''}`}</small>`;
+  };
+  const row = (s, i) => `<li><span class="n">${i}</span><b>${num(s.weight)}\u00a0кг${s.reps ? `\u00a0×\u00a0${s.reps}` : ''}</b>${side(s.weight)}</li>`;
+  const options = BARS.includes(bar) ? BARS : [bar, ...BARS];
+  sheet.querySelector('#warm-list').innerHTML = `<h3>Гриф</h3>
+    ${segments('bar', options.map((b) => [b, b ? `${num(b)} кг` : 'Без грифа']), bar)}
+    ${!weight || !validWeight(weight) ? '<p class="hint">Впиши рабочий вес числом до 1000.</p>'
+    : weight < bar ? '<p class="hint">Рабочий вес меньше грифа. Выбери гриф полегче.</p>'
+    : `<h3>Разминка</h3><ol class="sets plates">${warmup(weight, bar).map((s, i) => row(s, i + 1)).join('') || '<li>Не нужна</li>'}</ol>
+      <h3>Рабочий вес</h3><ol class="sets plates">${row({ weight }, '')}</ol>
+      <p class="hint">Разминку записывать не нужно.</p>`}`;
+}
+
+function noteSheet(id) {
+  const ex = findExercise(id);
+  openSheet(`<form id="note-form" data-id="${esc(id)}" novalidate>${sheetTitle('Заметка')}
+    <div class="field"><label for="n-note">${esc(ex.name)}</label>
+      <textarea id="n-note" name="note" rows="4" maxlength="300" placeholder="Сиденье на 4, узкий хват">${esc(ex.note ?? '')}</textarea></div>
+    <p class="error" role="alert"></p>
+    <button class="primary">Сохранить</button></form>`);
+}
+
+function measureSheet(date) {
+  const entry = data.body.find((b) => b.date === date) ?? {};
+  const last = (id) => data.body.findLast((b) => b.date < date && b[id] !== undefined)?.[id];
+  openSheet(`<form id="measure-form" novalidate>${sheetTitle('Вес тела и замеры')}
+    <div class="field"><label for="m-date">День</label><input id="m-date" name="date" type="date" max="${ui.today}" value="${date}"></div>
+    <div class="two">${MEASURES.map((m) => `<div class="field"><label for="m-${m.id}">${m.name}, ${m.unit}</label>
+      <input id="m-${m.id}" name="${m.id}" inputmode="decimal" autocomplete="off" placeholder="${last(m.id) !== undefined ? `было ${num(last(m.id))}` : ''}" value="${entry[m.id] !== undefined ? num(entry[m.id]) : ''}"></div>`).join('')}</div>
+    <p class="hint">Заполни только то, что измерил. Чтобы удалить запись, сотри все числа за этот день.</p>
+    <p class="error" role="alert"></p>
+    <button class="primary">Сохранить</button></form>`);
 }
 
 /** Программа: порядок упражнений такой, в каком их выбирали. */
@@ -532,7 +692,7 @@ const actions = {
     render(); scrollTo(0, 0);
   },
   muscle: (id) => {
-    if (ui.tab !== 'workout') ui.muscle = id;
+    if (ui.tab !== 'workout') { ui.muscle = id; ui.cell = null; }
     else ui.pick = ui.pick.includes(id) ? ui.pick.filter((m) => m !== id) : [...ui.pick, id];
     render();
   },
@@ -574,6 +734,15 @@ const actions = {
     sheet.close();
     if (saved) { render(); toast('Программа удалена'); }
   },
+  warmup: warmupSheet,
+  bar: (value) => {
+    ui.warm.bar = Number(value);
+    change((d) => { const ex = d.exercises.find((e) => e.id === ui.warm.id); if (ex) ex.bar = ui.warm.bar; });
+    warmupList();
+  },
+  note: noteSheet,
+  measure: () => measureSheet(ui.today),
+  'measure-pick': (id) => { ui.measure = id; render(); },
   rest: restSheet,
   'set-rest': (seconds) => {
     const rest = Number(seconds);
@@ -581,13 +750,20 @@ const actions = {
     sheet.close(); render();
   },
   advice: (id) => {
-    const tip = suggest(setsOf(id), currentDay());
+    const tip = tipFor(findExercise(id));
     if (!tip) return;
     ui.draft.weight = num(tip.weight); ui.draft.reps = String(tip.reps);
     for (const f of ['weight', 'reps']) main.querySelector(`[data-draft=${f}]`).value = ui.draft[f];
   },
+  view: (id) => { ui.view = id; ui.cell = null; ui.center = true; render(); },
+  'table-exercise': (id) => { ui.tableId = id; ui.cell = null; ui.center = true; render(); },
+  cell: (weight, el) => {
+    const next = { weight: Number(weight), reps: Number(el.dataset.reps) };
+    ui.cell = ui.cell?.weight === next.weight && ui.cell.reps === next.reps ? null : next;
+    render();
+  },
   metric: (id) => { ui.metric = id; render(); },
-  range: (id) => { ui.range = Number(id); render(); },
+  range: (id) => { ui.range = Number(id); ui.center = true; render(); },
   'edit-set': (id) => editSheet(id, sheet.open ? ui.sheetFrom : null),
   'del-edited': (id) => { if (deleteSet(id)) leaveEdit(); },
   later: () => { change((d) => { d.settings.laterAt = Date.now(); }); render(); },
@@ -701,6 +877,7 @@ document.addEventListener('click', (e) => {
 document.addEventListener('input', (e) => {
   if (e.target.dataset.draft) draftOf(e.target)[e.target.dataset.draft] = e.target.value;
   if (e.target.name === 'effort') draftOf(e.target).effort = e.target.value;
+  if (e.target.name === 'warm') { ui.warm.weight = e.target.value; warmupList(); }
   if (e.target.name === 'program') ui.program.name = e.target.value;
 });
 
@@ -710,7 +887,38 @@ document.addEventListener('submit', (e) => {
   if (e.target.id === 'exercise-form') saveExercise(e.target);
   if (e.target.id === 'edit-form') saveEdit(e.target);
   if (e.target.id === 'program-form') saveProgram(e.target);
+  if (e.target.id === 'note-form') saveNote(e.target);
+  if (e.target.id === 'measure-form') saveMeasure(e.target);
 });
+// Выбрали другой день: показываем, что записано за него.
+document.addEventListener('change', (e) => {
+  if (e.target.id === 'm-date' && e.target.value && e.target.value <= ui.today) measureSheet(e.target.value);
+});
+
+function saveNote(form) {
+  const note = form.elements.note.value.trim();
+  if (!change((d) => { const ex = d.exercises.find((e) => e.id === form.dataset.id); if (ex) ex.note = note; })) {
+    form.querySelector('.error').textContent = SAVE_ERROR;
+    return;
+  }
+  sheet.close(); render(); toast(note ? 'Заметка сохранена' : 'Заметки нет');
+}
+
+function saveMeasure(form) {
+  const fail = (text) => { form.querySelector('.error').textContent = text; };
+  const date = form.elements.date.value;
+  if (!date || date > ui.today) return fail('Выбери сегодняшний или прошедший день');
+  const values = {};
+  for (const m of MEASURES) {
+    const text = form.elements[m.id].value.trim();
+    values[m.id] = text ? parseNumber(text) : null;
+    if (text && !validMeasure(m, values[m.id])) return fail(`${m.name}: нужно число от ${m.min} до ${m.max}`);
+  }
+  const existed = data.body.some((b) => b.date === date);
+  if (!existed && Object.values(values).every((v) => v === null)) return fail('Впиши хотя бы одно число');
+  if (!change((d) => { d.body = saveMeasures(d.body, date, values); })) return fail(SAVE_ERROR);
+  sheet.close(); render(); toast(data.body.some((b) => b.date === date) ? 'Замеры сохранены' : 'Запись удалена');
+}
 
 /** График: палец или мышь выбирает ближайший день, с клавиатуры стрелки. */
 for (const type of ['pointerdown', 'pointermove']) document.addEventListener(type, (e) => {
@@ -815,6 +1023,7 @@ document.querySelector('#import-file').addEventListener('change', async (e) => {
       [skipped.marks, 'отметка дня', 'отметки дней', 'отметок дней'], [skipped.plan, 'запись плана', 'записи плана', 'записей плана'],
       [skipped.workouts, 'тренировка', 'тренировки', 'тренировок'],
       [skipped.programs, 'программа', 'программы', 'программ'],
+      [skipped.body, 'замер', 'замера', 'замеров'],
     ].filter(([n]) => n > 0).map((args) => plural(...args)).join(', ');
     if (!confirm(`Заменить текущие записи копией? В ней: ${plural(next.exercises.length, 'упражнение', 'упражнения', 'упражнений')}, ${plural(next.sets.length, 'подход', 'подхода', 'подходов')}.${lost ? ` Не загрузятся, потому что повреждены или не подходят: ${lost}.` : ''}`)) return;
     // Файл с копией уже есть, поэтому напоминать о ней рано. В старых копиях нет настроек: оставляем текущие.

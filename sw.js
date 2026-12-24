@@ -1,9 +1,9 @@
 // Офлайн-режим: сразу отдаём копию из кэша, а в фоне скачиваем свежую.
 // Новые файлы включаются все вместе при следующем запуске, чтобы старые и новые не смешались.
 // Добавляешь файл в FILES — увеличь номер в CACHE.
-const CACHE = 'gym-tracker-v4';
+const CACHE = 'gym-tracker-v5';
 const NEXT = `${CACHE}-next`;
-const FILES = ['./', 'index.html', 'styles.css', 'app.js', 'logic.js', 'body.js', 'store.js', 'workout.js', 'progress.js', 'platform.js', 'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png'];
+const FILES = ['./', 'index.html', 'styles.css', 'app.js', 'logic.js', 'body.js', 'store.js', 'workout.js', 'progress.js', 'training.js', 'platform.js', 'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png'];
 
 /** addAll записывает либо все файлы, либо ни одного. */
 const download = async (name) =>
@@ -19,7 +19,16 @@ async function useNext() {
   await caches.delete(NEXT);
 }
 
-const answer = async (request) => (await (await caches.open(CACHE)).match(request)) ?? fetch(request);
+/** no-store: иначе браузер после обновления берёт часть файлов из своей памяти, версии смешиваются и экран пустой. */
+const fresh = (r) => {
+  const headers = new Headers(r.headers);
+  headers.set('Cache-Control', 'no-store');
+  return new Response(r.body, { status: r.status, statusText: r.statusText, headers });
+};
+const answer = async (request) => {
+  const saved = await (await caches.open(CACHE)).match(request);
+  return saved ? fresh(saved) : fetch(request);
+};
 
 self.addEventListener('install', (e) => {
   e.waitUntil(download(CACHE).then(() => self.skipWaiting()));
