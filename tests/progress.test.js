@@ -79,3 +79,20 @@ test('программы и настройки попадают в копию, �
   const old = normalizeData({ version: 1, exercises: [ex], sets: [] }, ['chest']);
   assert.deepEqual([old.programs, old.settings], [[], { rest: 90, backupAt: null, laterAt: null }]);
 });
+test('таблица: рост и спад по лучшему подходу дня, разминка без отметки', () => {
+  const sets = [set('2026-08-01', 50, 8, 'easy'), set('2026-12-01', 40, 10, 'easy'), set('2026-12-01', 60, 8, 'easy'), set('2026-12-01', 60, 8, 'hard'),
+    set('2026-12-05', 60, 10, 'hard'), set('2026-12-10', 60, 8, 'hard'), set('2026-12-15', 60, 8, 'hard')];
+  const t = P.repTable(sets, 0, TODAY);
+  assert.deepEqual([t.weights, t.reps], [[60, 50, 40], [8, 10]]);
+  assert.deepEqual([t.cell(60, 10).best.trend, t.cell(50, 8).best.trend, t.cell(40, 10).best, t.cell(40, 8)], ['up', 'first', null, null]);
+  assert.deepEqual([t.cell(60, 8).count, t.cell(60, 8).date, t.cell(60, 8).best.trend], [4, '2026-12-15', 'same']);
+  assert.deepEqual(P.dayTrends(sets).map((d) => d.trend), ['first', 'up', 'up', 'down', 'same']);
+  const recent = P.repTable(sets, 90, TODAY);
+  assert.equal(recent.cell(50, 8), null);
+  assert.equal(P.repTable(sets.slice(0, 2), 90, TODAY).cell(40, 10).best.trend, 'down');
+  assert.equal(P.repTable(sets.slice(0, 1), 90, TODAY).latest, null);
+});
+test('таблица без веса сравнивает повторы', () => {
+  const t = P.repTable([set('2026-12-01', 0, 8, 'easy'), set('2026-12-05', 0, 12, 'easy')], 0, TODAY);
+  assert.deepEqual([t.weights, t.cell(0, 12).best.trend], [[0], 'up']);
+});

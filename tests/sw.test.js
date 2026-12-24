@@ -19,7 +19,7 @@ async function start() {
   const fetch = async (r) => {
     const { url } = new FakeRequest(r);
     if (net.broken?.test(url)) throw new TypeError('нет сети');
-    return { ok: true, version: net.version, clone() { return this; } };
+    return { ok: true, version: net.version, body: net.version, clone() { return this; } };
   };
   const open = (name) => {
     if (!stores.has(name)) stores.set(name, new Map());
@@ -35,7 +35,7 @@ async function start() {
     };
   };
   vm.runInNewContext(source, {
-    URL, fetch, Request: FakeRequest, location: { origin: new URL(BASE).origin },
+    URL, fetch, Headers, Response: class { constructor(body, { headers }) { Object.assign(this, { version: body, headers }); } }, Request: FakeRequest, location: { origin: new URL(BASE).origin },
     caches: { open: async (n) => open(n), keys: async () => [...stores.keys()], delete: async (n) => stores.delete(n) },
     self: { addEventListener: (name, fn) => { handlers[name] = fn; }, skipWaiting() {}, clients: { claim() {} } },
   });
@@ -53,7 +53,7 @@ async function start() {
     for (const f of PAGE) versions.push((await fire('fetch', new FakeRequest(f, { mode: f ? 'cors' : 'navigate' }))).version);
     return [...new Set(versions)];
   };
-  return { net, launch };
+  return { net, launch, file: (f) => fire('fetch', new FakeRequest(f)) };
 }
 
 test('обрыв связи при обновлении не смешивает версии', async () => {
@@ -70,6 +70,10 @@ test('обновление включается целиком со следую
   net.broken = /./;
   assert.deepEqual(await launch(), ['v2']);
   assert.deepEqual(await launch(), ['v2']);
+});
+test('браузер не держит файлы из кэша в своей памяти', async () => {
+  const { file } = await start();
+  assert.equal((await file('app.js')).headers.get('Cache-Control'), 'no-store');
 });
 test('все скрипты приложения доступны без интернета', () => {
   const files = source.match(/const FILES = \[(.*)\]/)[1];

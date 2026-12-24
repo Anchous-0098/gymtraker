@@ -1,4 +1,5 @@
 // Чистая логика без интерфейса: расчёты по подходам и календарю.
+import { cleanBody } from './training.js';
 
 export const EFFORTS = [
   { id: 'easy', label: 'Легко' },
@@ -20,7 +21,7 @@ export const weekday = (key) => (parseKey(key).getDay() + 6) % 7;
 /** rest — цель отдыха в секундах (0 = без цели), backupAt и laterAt — когда сохранили копию и когда отложили напоминание. */
 export const defaultSettings = () => ({ rest: 90, backupAt: null, laterAt: null });
 export const emptyData = () =>
-  ({ version: 1, exercises: [], sets: [], marks: {}, plan: [], workouts: [], programs: [], settings: defaultSettings() });
+  ({ version: 1, exercises: [], sets: [], marks: {}, plan: [], workouts: [], programs: [], body: [], settings: defaultSettings() });
 
 /** Примерный максимум на один раз (формула Эпли): сравнивает 80×8 и 90×3. */
 export const oneRepMax = (weight, reps) => (reps <= 1 ? weight : weight * (1 + reps / 30));
@@ -144,7 +145,7 @@ export function normalizeData(raw, muscleIds) {
   if (!raw || !Array.isArray(raw.exercises) || !Array.isArray(raw.sets)) {
     throw new Error('Это не резервная копия приложения');
   }
-  const isDate = (k) => /^\d{4}-\d{2}-\d{2}$/.test(k);
+  const isDate = (k) => typeof k === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(k);
   const exercises = raw.exercises
     .filter((e) => e && e.id && typeof e.name === 'string' && muscleIds.includes(e.muscle))
     .map((e) => ({
@@ -154,6 +155,8 @@ export function normalizeData(raw, muscleIds) {
       record: e.record && validWeight(e.record.weight) && validReps(e.record.reps)
         ? { weight: e.record.weight, reps: e.record.reps } : null,
       comfort: validWeight(e.comfort) && e.comfort > 0 ? e.comfort : null,
+      ...(typeof e.note === 'string' && e.note && { note: e.note.slice(0, 300) }),
+      ...(validWeight(e.bar) && { bar: e.bar }),
     }));
   const ids = new Set(exercises.map((e) => e.id));
   const isTime = (n) => Number.isFinite(n) && n > 0 && n < 4e12;
@@ -188,7 +191,7 @@ export function normalizeData(raw, muscleIds) {
   const settings = defaultSettings();
   if (validRest(raw.settings?.rest)) settings.rest = raw.settings.rest;
   for (const k of ['backupAt', 'laterAt']) if (isTime(raw.settings?.[k])) settings[k] = raw.settings[k];
-  return { version: 1, exercises, sets, marks, plan, workouts, programs, settings };
+  return { version: 1, exercises, sets, marks, plan, workouts, programs, body: cleanBody(raw.body, isDate), settings };
 }
 
 /** Сколько записей из файла не прошло проверку normalizeData. */
@@ -199,4 +202,5 @@ export const skippedCount = (raw, clean) => ({
   plan: (Array.isArray(raw.plan) ? raw.plan.length : 0) - clean.plan.length,
   workouts: (Array.isArray(raw.workouts) ? raw.workouts.length : 0) - clean.workouts.length,
   programs: (Array.isArray(raw.programs) ? raw.programs.length : 0) - clean.programs.length,
+  body: (Array.isArray(raw.body) ? raw.body.length : 0) - clean.body.length,
 });

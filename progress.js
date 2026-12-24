@@ -1,8 +1,8 @@
 // Прогресс: точки и рисунок графика, совет по весу, напоминание о резервной копии.
-import { byDay, oneRepMax, parseKey } from './logic.js';
+import { byDay, isBetter, oneRepMax, parseKey } from './logic.js';
 
 const DAY = 24 * 60 * 60 * 1000;
-const daysBetween = (a, b) => Math.round((parseKey(b) - parseKey(a)) / DAY);
+export const daysBetween = (a, b) => Math.round((parseKey(b) - parseKey(a)) / DAY);
 
 // ---------- Совет по весу ----------
 
@@ -98,6 +98,60 @@ export function chartLayout(points, whole) {
 
 export const nearestDot = (dots, x) =>
   dots.reduce((best, d) => (Math.abs(d.x - x) < Math.abs(best.x - x) ? d : best));
+
+// ---------- Таблица «вес и повторы» ----------
+
+/**
+ * Сравнивает лучшие подходы двух тренировок. Когда вес вырос, а повторов стало меньше (или наоборот),
+ * сила считается по формуле, а она неточна: разницу до 3 % не считаем ни ростом, ни спадом.
+ */
+function compare(now, before) {
+  if (now.weight === before.weight && now.reps === before.reps) return 'same';
+  if (now.weight >= before.weight && now.reps >= before.reps) return 'up';
+  if (now.weight <= before.weight && now.reps <= before.reps) return 'down';
+  const a = oneRepMax(now.weight, now.reps), b = oneRepMax(before.weight, before.reps);
+  if (Math.abs(a - b) <= b * 0.03) return 'same';
+  return a > b ? 'up' : 'down';
+}
+
+const best = (sets) => sets.reduce((a, s) => (isBetter(s, a) ? s : a));
+
+/** Дни тренировок от старых к новым: лучший подход и сравнение с прошлой тренировкой. */
+export function dayTrends(sets) {
+  let before = null;
+  return byDay(sets).reverse().map(([date, list]) => {
+    const top = best(list);
+    const trend = before ? compare(top, before) : 'first';
+    const day = { date, sets: list, top, before, trend };
+    before = top;
+    return day;
+  });
+}
+
+/**
+ * Строки — вес, тяжёлые сверху; столбцы — повторы. Пустых строк и столбцов нет.
+ * Рост и спад отмечены только у лучшего подхода дня, иначе разминка всегда выглядела бы спадом.
+ * days ограничивает период, 0 — всё время. Сравнение при этом учитывает и тренировку до начала периода.
+ */
+export function repTable(sets, days, today) {
+  const trends = lastDays(dayTrends(sets), days, today);
+  const cells = new Map();
+  const key = (weight, reps) => `${weight}/${reps}`;
+  for (const { date, sets: list, top, before, trend } of trends) {
+    for (const s of list) {
+      const k = key(s.weight, s.reps);
+      const cell = cells.get(k) ?? { weight: s.weight, reps: s.reps, count: 0, best: null };
+      cells.set(k, Object.assign(cell, { count: cell.count + 1, date }));
+    }
+    cells.get(key(top.weight, top.reps)).best = { date, trend, before };
+  }
+  const unique = (field) => [...new Set([...cells.values()].map((c) => c[field]))].sort((a, b) => a - b);
+  return {
+    weights: unique('weight').reverse(), reps: unique('reps'),
+    cell: (weight, reps) => cells.get(key(weight, reps)) ?? null,
+    latest: trends.at(-1) ?? null,
+  };
+}
 
 // ---------- Резервная копия ----------
 

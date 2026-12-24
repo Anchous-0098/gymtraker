@@ -113,6 +113,52 @@ fieldset { border: 0; padding: 0; margin-top: 14px; min-width: 0; }
 .readout { font-size: 15px; color: var(--soft); }
 .readout b { color: var(--ink); font-size: 20px; margin-right: 6px; font-variant-numeric: tabular-nums; }
 
+/* Таблица «вес и повторы» */
+.trend { font-style: normal; font-size: .8em; color: var(--soft); }
+.trend.up { color: var(--green); }
+.trend.down { color: var(--failure); }
+.pick [aria-pressed=true] { background: var(--ink); color: var(--bg); }
+.pick [aria-pressed=true] .trend { color: inherit; }
+.table { padding: 14px 12px; }
+.table .scroll { isolation: isolate; overflow-x: auto; margin-top: 10px; }
+.table table { border-collapse: separate; border-spacing: 3px; font-variant-numeric: tabular-nums; }
+.table th { font-size: 14px; font-weight: 600; color: var(--soft); white-space: nowrap; padding: 0 4px; }
+.table tr > :first-child { position: sticky; left: 0; z-index: 1; background: var(--card); text-align: right; }
+.table thead th:first-child { font-size: 11px; font-weight: 400; }
+.table tbody th { color: var(--ink); }
+.table td { padding: 0; min-width: 50px; height: 46px; border-radius: 9px; background: color-mix(in srgb, var(--line) 28%, transparent); }
+.cell { display: grid; align-content: center; justify-items: center; width: 100%; min-width: 50px; height: 46px; padding: 0; border-radius: 9px; background: var(--line); line-height: 1.15; }
+.cell b { font-size: 15px; white-space: nowrap; }
+.cell .trend { margin-right: 3px; }
+.cell small { font-size: 11px; }
+.cell.up { background: color-mix(in srgb, var(--green) 24%, var(--card)); }
+.cell.down { background: color-mix(in srgb, var(--failure) 20%, var(--card)); }
+.cell.latest { box-shadow: inset 0 0 0 2px var(--ink); }
+.cell[aria-pressed=true] { background: var(--ink); color: var(--bg); }
+.cell[aria-pressed=true] .trend { color: inherit; }
+.legend { display: flex; gap: 16px; }
+
+.table .readout b { display: block; }
+
+/* Неделя, застой, разминка, заметки */
+.week-sets { padding: 6px 16px; }
+.week-sets button { display: grid; grid-template-columns: 104px 1fr 24px 54px; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 0; text-align: left; font-size: 15px; font-variant-numeric: tabular-nums; }
+.week-sets b { text-align: right; }
+.week-sets small { font-size: 13px; color: var(--soft); text-align: right; }
+.load { position: relative; height: 8px; border-radius: 4px; background: var(--line); }
+.load i { display: block; height: 100%; border-radius: 4px; background: var(--red); }
+.load::after { content: ''; position: absolute; left: 50%; top: -3px; bottom: -3px; width: 2px; background: var(--soft); }
+.stats.four { grid-template-columns: 1fr 1fr; }
+.badge { display: inline-block; margin-left: 8px; padding: 1px 9px; border-radius: 10px; font-size: 13px; font-weight: 600; color: var(--hard); background: color-mix(in srgb, var(--hard) 14%, transparent); }
+.tools { display: flex; gap: 16px; }
+.tools .link { font-size: 15px; }
+.note { margin-top: 4px; padding: 8px 12px; border-left: 3px solid var(--medium); border-radius: 4px; background: color-mix(in srgb, var(--medium) 10%, transparent); font-size: 15px; white-space: pre-line; overflow-wrap: anywhere; }
+.plates li { justify-content: space-between; }
+.sets.plates li > b { flex: none; }
+.plates small { margin-left: auto; font-size: 14px; color: var(--soft); text-align: right; }
+textarea { width: 100%; font: inherit; color: inherit; border: 1px solid var(--line); border-radius: 12px; background: var(--card); padding: 10px 12px; resize: vertical; }
+input[type=date] { -webkit-appearance: none; appearance: none; }
+
 /* Тренировка */
 .secondary.strong { border-color: var(--red); color: var(--red); }
 .program .hint { margin-top: 2px; }
