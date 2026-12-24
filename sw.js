@@ -1,9 +1,9 @@
 // Офлайн-режим: сразу отдаём копию из кэша, а в фоне скачиваем свежую.
 // Новые файлы включаются все вместе при следующем запуске, чтобы старые и новые не смешались.
 // Добавляешь файл в FILES — увеличь номер в CACHE.
-const CACHE = 'gym-tracker-v3';
+const CACHE = 'gym-tracker-v4';
 const NEXT = `${CACHE}-next`;
-const FILES = ['./', 'index.html', 'styles.css', 'app.js', 'logic.js', 'body.js', 'store.js', 'workout.js', 'platform.js', 'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png'];
+const FILES = ['./', 'index.html', 'styles.css', 'app.js', 'logic.js', 'body.js', 'store.js', 'workout.js', 'progress.js', 'platform.js', 'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png'];
 
 /** addAll записывает либо все файлы, либо ни одного. */
 const download = async (name) =>

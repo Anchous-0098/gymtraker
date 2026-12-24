@@ -72,3 +72,30 @@ test('записи из прежней версии открываются', () 
   const { workouts, ...old } = emptyData();
   assert.deepEqual(normalizeData(old, ids).workouts, []);
 });
+test('программа: свои упражнения по порядку, остальные группы отдельно', () => {
+  const base = { ...live([]), workouts: [] };
+  base.exercises = [...base.exercises, ex('отжимания', 'chest')];
+  const d = W.startWorkout(base, { id: 'w', start: T, muscles: [], title: 'Верх', exercises: ['тяга', 'жим'] });
+  d.sets = [set('1', 'жим', T)];
+  const w = d.workouts[0];
+  assert.deepEqual(W.programSection(d, w).map((x) => [x.exercise.id, x.sets.length]), [['тяга', 0], ['жим', 1]]);
+  assert.deepEqual(W.workoutSections(d, w), []);
+  const more = W.toggleMuscle(d, 'w', 'chest');
+  assert.deepEqual(W.workoutSections(more, more.workouts[0]).map((x) => x.exercises.map((e) => e.exercise.id)), [['отжимания']]);
+  assert.deepEqual(W.toggleMuscle(more, 'w', 'chest').workouts[0].muscles, []);
+  const outside = { ...d, sets: [...d.sets, set('2', 'отжимания', T)] };
+  assert.equal(W.toggleMuscle(outside, 'w', 'chest'), outside);
+  const done = W.finishWorkout(d, 'w', T + HOUR);
+  assert.deepEqual([done.workouts[0].title, done.workouts[0].muscles], ['Верх', ['chest']]);
+  assert.deepEqual(normalizeData(JSON.parse(JSON.stringify(done)), ids), done);
+});
+test('удаление подхода: пустая завершённая тренировка исчезает, отмена всё возвращает', () => {
+  const d = W.finishWorkout(live([set('1', 'жим', T), set('2', 'тяга', T + 1)]), 'w', T + HOUR);
+  const one = W.removeSet(d, '1');
+  assert.deepEqual(one.data.workouts[0].muscles, ['back']);
+  const two = W.removeSet(one.data, '2');
+  assert.deepEqual([two.data.workouts, two.data.sets], [[], []]);
+  assert.deepEqual(one.undo(two.undo(two.data)).workouts, d.workouts);
+  const going = live([set('1', 'жим', T)]);
+  assert.deepEqual(W.removeSet(going, '1').data.workouts, going.workouts);
+});

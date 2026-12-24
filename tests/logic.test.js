@@ -64,9 +64,9 @@ test('резервная копия: свои данные проходят, ч�
 test('резервная копия: пропущенные записи посчитаны', () => {
   const raw = { exercises: [ex, { ...ex, id: 'b', muscle: 'neck' }], sets: [set(50, 5), { ...set(50, 5), exerciseId: 'b' }, set(-1, 5)],
     marks: { '2026-12-01': 'done', завтра: 'done' }, plan: [{ from: '2026-12-01', days: [0] }, { from: 'x', days: [1] }] };
-  assert.deepEqual(L.skippedCount(raw, L.normalizeData(raw, ['chest'])), { exercises: 1, sets: 2, marks: 1, plan: 1, workouts: 0 });
+  assert.deepEqual(L.skippedCount(raw, L.normalizeData(raw, ['chest'])), { exercises: 1, sets: 2, marks: 1, plan: 1, workouts: 0, programs: 0 });
   const bare = { exercises: [ex], sets: [] };
-  assert.deepEqual(L.skippedCount(bare, L.normalizeData(bare, ['chest'])), { exercises: 0, sets: 0, marks: 0, plan: 0, workouts: 0 });
+  assert.deepEqual(L.skippedCount(bare, L.normalizeData(bare, ['chest'])), { exercises: 0, sets: 0, marks: 0, plan: 0, workouts: 0, programs: 0 });
 });
 test('удаление упражнения не превращает тренировки в пропуски', () => {
   const other = { ...set(30, 5, 'easy', '2026-12-16'), id: 'o', exerciseId: 'b' };

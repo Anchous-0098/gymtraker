@@ -25,23 +25,24 @@ export async function openStorage(key, onError) {
   });
 }
 
-/** Отдаёт файл пользователю: «Поделиться» на телефоне, обычная загрузка на компьютере. */
+/** Отдаёт файл пользователю: «Поделиться» на телефоне, обычная загрузка на компьютере. false, если пользователь передумал. */
 export async function shareFile(name, text) {
   if (isApp) {
     const { uri } = await plugins.Filesystem.writeFile({ path: name, data: text, directory: 'CACHE', encoding: 'utf8' });
-    await plugins.Share.share({ files: [uri] }).catch((e) => { if (!/cancel/i.test(e.message)) throw e; });
-    return;
+    try { await plugins.Share.share({ files: [uri] }); return true; }
+    catch (e) { if (/cancel/i.test(e.message)) return false; throw e; }
   }
   const file = new File([text], name, { type: 'application/json' });
   if (navigator.canShare?.({ files: [file] })) {
-    try { await navigator.share({ files: [file] }); return; }
-    catch (e) { if (e.name === 'AbortError') return; }
+    try { await navigator.share({ files: [file] }); return true; }
+    catch (e) { if (e.name === 'AbortError') return false; }
   }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(file);
   a.download = file.name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  return true;
 }
 
 /** Кнопка «Назад» на Android. goBack возвращает false, когда возвращаться некуда: тогда сворачиваем. */

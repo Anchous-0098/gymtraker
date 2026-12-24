@@ -86,11 +86,48 @@ fieldset { border: 0; padding: 0; margin-top: 14px; min-width: 0; }
 
 .sets { list-style: none; padding: 0; }
 .sets li { display: flex; align-items: center; gap: 12px; min-height: 44px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.sets .set { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 0; text-align: left; font-variant-numeric: tabular-nums; }
+.sets li > b { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.x.up { margin-right: -4px; }
+.x:disabled { opacity: .3; }
 .sets .n { color: var(--soft); min-width: 18px; }
 .sets .effort { margin-left: auto; font-size: 15px; font-weight: 600; }
 .x { flex: none; width: 44px; height: 44px; font-size: 24px; color: var(--soft); margin-right: -12px; }
 
+.advice { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; padding: 6px 12px; border-radius: 12px; background: color-mix(in srgb, var(--green) 14%, transparent); }
+.advice p { font-size: 14px; }
+.advice strong { display: block; font-size: 16px; }
+.advice .link { flex: none; font-size: 15px; }
+
+/* График */
+.segments { display: flex; gap: 4px; margin-top: 10px; padding: 3px; border-radius: 13px; background: color-mix(in srgb, var(--line) 60%, transparent); }
+.segments button { flex: 1 1 auto; min-height: 40px; padding: 0 8px; border-radius: 10px; font-size: 15px; }
+.segments [aria-pressed=true] { background: var(--card); font-weight: 650; }
+.chart svg { display: block; width: 100%; margin-top: 6px; touch-action: pan-y; cursor: crosshair; }
+.chart text { fill: var(--soft); font-size: 11px; font-variant-numeric: tabular-nums; }
+.chart .gridline { stroke: var(--line); }
+.chart .cross { stroke: var(--soft); stroke-dasharray: 3 3; }
+.chart polyline { fill: none; stroke: var(--red); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart circle { fill: var(--red); }
+.chart .picked { stroke: var(--card); stroke-width: 2; }
+.readout { font-size: 15px; color: var(--soft); }
+.readout b { color: var(--ink); font-size: 20px; margin-right: 6px; font-variant-numeric: tabular-nums; }
+
 /* Тренировка */
+.secondary.strong { border-color: var(--red); color: var(--red); }
+.program .hint { margin-top: 2px; }
+.options { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 14px; font-variant-numeric: tabular-nums; }
+body { transition: background-color .4s; }
+body.rest-over { --bg: #bfe6d1; --line: #8fc7ab; --soft: #3d4a45; }
+@media (prefers-color-scheme: dark) { body.rest-over { --bg: #0f3d29; --line: #2c6b4d; --soft: #b9cdc3; } }
+.live .rest { grid-column: 1; color: var(--ink); font-size: 17px; }
+.live .goal { grid-column: 2; font-size: 15px; }
+.live .sum { grid-column: 1 / -1; }
+.bar { grid-column: 1 / -1; height: 6px; margin: 2px 0 4px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.bar i { display: block; height: 100%; width: 0; border-radius: 3px; background: var(--green); }
+.rest-over .rest { font-weight: 700; }
+.rest-over .live .goal { color: var(--ink); }
+#tab-clock.over { color: var(--green); }
 .again { margin-top: 10px; padding: 8px 14px; }
 .card .date { display: block; font-size: 14px; color: var(--soft); }
 .live {
@@ -141,6 +178,7 @@ dialog {
 dialog::backdrop { background: rgb(0 0 0 / .5); }
 dialog .field input { background: var(--card); }
 .ideas { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.ideas [aria-pressed=true] { background: var(--ink); color: var(--bg); font-weight: 600; }
 .ideas button { background: var(--card); border: 1px solid var(--line); border-radius: 20px; min-height: 40px; padding: 4px 13px; font-size: 15px; }
 
 #toast {
