@@ -17,7 +17,10 @@ export const parseKey = (key) => {
 /** 0 = понедельник … 6 = воскресенье */
 export const weekday = (key) => (parseKey(key).getDay() + 6) % 7;
 
-export const emptyData = () => ({ version: 1, exercises: [], sets: [], marks: {}, plan: [], workouts: [] });
+/** rest — цель отдыха в секундах (0 = без цели), backupAt и laterAt — когда сохранили копию и когда отложили напоминание. */
+export const defaultSettings = () => ({ rest: 90, backupAt: null, laterAt: null });
+export const emptyData = () =>
+  ({ version: 1, exercises: [], sets: [], marks: {}, plan: [], workouts: [], programs: [], settings: defaultSettings() });
 
 /** Примерный максимум на один раз (формула Эпли): сравнивает 80×8 и 90×3. */
 export const oneRepMax = (weight, reps) => (reps <= 1 ? weight : weight * (1 + reps / 30));
@@ -133,6 +136,7 @@ export const stepValue = (text, step, min) =>
   Math.max(min, Number(((parseNumber(text) ?? 0) + step).toFixed(6)));
 
 export const validWeight = (n) => Number.isFinite(n) && n >= 0 && n <= 1000;
+export const validRest = (n) => Number.isInteger(n) && n >= 0 && n <= 900;
 export const validReps = (n) => Number.isInteger(n) && n >= 1 && n <= 1000;
 
 /** Проверяет файл резервной копии. Бросает ошибку, если он не подходит. */
@@ -153,11 +157,14 @@ export function normalizeData(raw, muscleIds) {
     }));
   const ids = new Set(exercises.map((e) => e.id));
   const isTime = (n) => Number.isFinite(n) && n > 0 && n < 4e12;
+  const knownIds = (list) => [...new Set((Array.isArray(list) ? list : []).map(String))].filter((id) => ids.has(id));
   const workouts = (Array.isArray(raw.workouts) ? raw.workouts : [])
     .filter((w) => w && w.id && isTime(w.start) && (!w.end || (isTime(w.end) && w.end >= w.start)))
     .map((w) => ({
       id: String(w.id), start: w.start, end: w.end || null,
       muscles: (Array.isArray(w.muscles) ? w.muscles : []).filter((m) => muscleIds.includes(m)),
+      ...(typeof w.title === 'string' && w.title && { title: w.title.slice(0, 60) }),
+      ...(Array.isArray(w.exercises) && { exercises: knownIds(w.exercises) }),
     }))
     .sort((a, b) => a.start - b.start);
   const workoutIds = new Set(workouts.map((w) => w.id));
@@ -175,7 +182,13 @@ export function normalizeData(raw, muscleIds) {
     .filter((p) => p && isDate(p.from) && Array.isArray(p.days))
     .map((p) => ({ from: p.from, days: p.days.filter((d) => Number.isInteger(d) && d >= 0 && d < 7) }))
     .sort((a, b) => (a.from < b.from ? -1 : 1));
-  return { version: 1, exercises, sets, marks, plan, workouts };
+  const programs = (Array.isArray(raw.programs) ? raw.programs : [])
+    .filter((p) => p && p.id && typeof p.name === 'string' && p.name)
+    .map((p) => ({ id: String(p.id), name: p.name.slice(0, 60), exercises: knownIds(p.exercises) }));
+  const settings = defaultSettings();
+  if (validRest(raw.settings?.rest)) settings.rest = raw.settings.rest;
+  for (const k of ['backupAt', 'laterAt']) if (isTime(raw.settings?.[k])) settings[k] = raw.settings[k];
+  return { version: 1, exercises, sets, marks, plan, workouts, programs, settings };
 }
 
 /** Сколько записей из файла не прошло проверку normalizeData. */
@@ -185,4 +198,5 @@ export const skippedCount = (raw, clean) => ({
   marks: Object.keys(raw.marks ?? {}).length - Object.keys(clean.marks).length,
   plan: (Array.isArray(raw.plan) ? raw.plan.length : 0) - clean.plan.length,
   workouts: (Array.isArray(raw.workouts) ? raw.workouts.length : 0) - clean.workouts.length,
+  programs: (Array.isArray(raw.programs) ? raw.programs.length : 0) - clean.programs.length,
 });

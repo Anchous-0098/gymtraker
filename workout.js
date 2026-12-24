@@ -11,15 +11,22 @@ export const setsOfWorkout = (data, id) =>
 /** Тренировка целиком относится ко дню начала, даже если закончилась после полуночи. */
 export const workoutDay = (workout) => dateKey(new Date(workout.start));
 
-const trained = (data, id) => {
+const musclesOf = (data, sets) => {
   const muscle = new Map(data.exercises.map((e) => [e.id, e.muscle]));
-  return [...new Set(setsOfWorkout(data, id).map((s) => muscle.get(s.exerciseId)))];
+  return [...new Set(sets.map((s) => muscle.get(s.exerciseId)))];
 };
+const trained = (data, id) => musclesOf(data, setsOfWorkout(data, id));
+/** Группы, где есть подходы вне программы. Без программы это все группы с подходами. */
+const trainedOutside = (data, workout) =>
+  musclesOf(data, setsOfWorkout(data, workout.id).filter((s) => !workout.exercises?.includes(s.exerciseId)));
 
-/** Одновременно идёт только одна тренировка: вторая не начнётся. */
-export function startWorkout(data, { id, start, muscles }) {
+/**
+ * Одновременно идёт только одна тренировка: вторая не начнётся.
+ * По программе тренировка получает её название и упражнения: если программу потом изменить, история останется прежней.
+ */
+export function startWorkout(data, { id, start, muscles, title, exercises }) {
   if (activeWorkout(data)) return data;
-  return { ...data, workouts: [...data.workouts, { id, start, end: null, muscles }] };
+  return { ...data, workouts: [...data.workouts, { id, start, end: null, muscles, ...(exercises && { title, exercises }) }] };
 }
 
 /** Завершает тренировку. Без подходов сохранять нечего, такая запись удаляется. */
@@ -41,6 +48,26 @@ export function closeForgotten(data, now) {
   return now - last < FORGOTTEN_MS ? data : finishWorkout(data, workout.id, last);
 }
 
+/**
+ * Удаляет подход. Завершённая тренировка без подходов исчезает, как и при завершении.
+ * undo(data) возвращает подход и тренировку.
+ */
+export function removeSet(data, id) {
+  const removed = data.sets.find((s) => s.id === id);
+  if (!removed) return { data, undo: (d) => d };
+  const workout = data.workouts.find((w) => w.id === removed.workoutId && w.end);
+  let next = { ...data, sets: data.sets.filter((s) => s !== removed) };
+  if (workout) {
+    const muscles = trained(next, workout.id);
+    next = { ...next, workouts: next.workouts.flatMap((w) => (w !== workout ? [w] : muscles.length ? [{ ...w, muscles }] : [])) };
+  }
+  const undo = (d) => ({
+    ...d, sets: [...d.sets, removed],
+    ...(workout && { workouts: [...d.workouts.filter((w) => w.id !== workout.id), workout] }),
+  });
+  return { data: next, undo };
+}
+
 export const deleteWorkout = (data, id) => ({
   ...data,
   workouts: data.workouts.filter((w) => w.id !== id),
@@ -50,18 +77,25 @@ export const deleteWorkout = (data, id) => ({
 /** Добавляет или убирает группу мышц. Группу с подходами убрать нельзя: вернёт те же данные. */
 export function toggleMuscle(data, id, muscle) {
   const workout = data.workouts.find((w) => w.id === id);
-  if (trained(data, id).includes(muscle)) return data;
+  if (trainedOutside(data, workout).includes(muscle)) return data;
   const muscles = workout.muscles.includes(muscle)
     ? workout.muscles.filter((m) => m !== muscle) : [...workout.muscles, muscle];
   return { ...data, workouts: data.workouts.map((w) => (w === workout ? { ...w, muscles } : w)) };
 }
 
-/** Разделы экрана: выбранные группы и те, где уже есть подходы, с упражнениями внутри. */
+/** Упражнения программы по порядку, с подходами этой тренировки. */
+export function programSection(data, workout) {
+  const sets = setsOfWorkout(data, workout.id);
+  return (workout.exercises ?? []).map((id) => data.exercises.find((e) => e.id === id)).filter(Boolean)
+    .map((exercise) => ({ exercise, sets: sets.filter((s) => s.exerciseId === exercise.id) }));
+}
+
+/** Разделы экрана: выбранные группы и те, где уже есть подходы. Упражнения программы здесь не повторяются. */
 export function workoutSections(data, workout) {
   const sets = setsOfWorkout(data, workout.id);
-  return [...new Set([...workout.muscles, ...trained(data, workout.id)])].map((muscle) => ({
+  return [...new Set([...workout.muscles, ...trainedOutside(data, workout)])].map((muscle) => ({
     muscle,
-    exercises: data.exercises.filter((e) => e.muscle === muscle)
+    exercises: data.exercises.filter((e) => e.muscle === muscle && !workout.exercises?.includes(e.id))
       .map((exercise) => ({ exercise, sets: sets.filter((s) => s.exerciseId === exercise.id) })),
   }));
 }

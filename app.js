@@ -1,12 +1,15 @@
 import {
   EFFORTS, byDay, dateKey, dayStatus, exerciseStats, isBetter, monthCells, normalizeData, parseKey,
-  parseNumber, planFor, removeExercise, skippedCount, stepValue, togglePlanDay, validReps, validWeight,
+  parseNumber, planFor, removeExercise, skippedCount, stepValue, togglePlanDay, validReps, validRest, validWeight,
 } from './logic.js';
 import { MUSCLES, bodyHtml } from './body.js';
 import { isApp, onBackButton, openStorage, shareFile } from './platform.js';
+import {
+  CHART, backupDue, chartLayout, lastDays, nearestDot, progressPoints, spanDays, suggest,
+} from './progress.js';
 import { createStore } from './store.js';
 import {
-  activeWorkout, clock, closeForgotten, deleteWorkout, duration, finishWorkout, setsOfWorkout,
+  activeWorkout, clock, closeForgotten, deleteWorkout, duration, finishWorkout, programSection, removeSet, setsOfWorkout,
   startWorkout, toggleMuscle, totals, workoutDay, workoutSections,
 } from './workout.js';
 
@@ -37,6 +40,9 @@ const ui = {
   tab: 'workout', muscle: null, exerciseId: null,
   pick: [], liveId: null, // группы для новой тренировки и раскрытое упражнение
   draft: { weight: '', reps: '', effort: 'medium' },
+  edit: null, afterEdit: null, // исправляемый подход и шторка, куда вернуться
+  program: null, // программа, открытая в шторке
+  metric: 'weight', range: 0,
   year: now.getFullYear(), month: now.getMonth(), today: dateKey(),
 };
 
@@ -93,24 +99,97 @@ function trainScreen() {
     </section>`}`;
 }
 
-const setRow = (s, i, removable) => `<li><span class="n">${i + 1}</span><b>${setText(s)}</b>
-  <span class="effort ${s.effort}">${EFFORTS.find((e) => e.id === s.effort).label}</span>
+const setRow = (s, i, removable) => `<li><button type="button" class="set" data-act="edit-set" data-id="${esc(s.id)}" aria-label="Исправить подход ${i + 1}: ${setText(s)}">
+  <span class="n">${i + 1}</span><b>${setText(s)}</b>
+  <span class="effort ${s.effort}">${EFFORTS.find((e) => e.id === s.effort).label}</span></button>
   ${removable ? `<button type="button" class="x" data-act="del-set" data-id="${esc(s.id)}" aria-label="Удалить подход ${i + 1}">×</button>` : ''}</li>`;
 
-/** Форма записи подхода: одна и та же в упражнении и в тренировке. */
-function setForm(ex, number) {
-  const d = ui.draft;
-  const stepper = (field, label, step, mode) => `<div class="field"><label for="f-${field}">${label}</label>
+/** Вес, повторы и отметка. d — ui.draft для нового подхода или ui.edit для исправления. */
+function setFields(d, prefix) {
+  const stepper = (field, label, step, mode) => `<div class="field"><label for="${prefix}-${field}">${label}</label>
     <div class="stepper"><button type="button" data-act="step" data-field="${field}" data-step="${-step}" aria-label="${label}: меньше">−</button>
-    <input id="f-${field}" data-draft="${field}" inputmode="${mode}" autocomplete="off" placeholder="0" value="${esc(d[field])}">
+    <input id="${prefix}-${field}" data-draft="${field}" inputmode="${mode}" autocomplete="off" placeholder="0" value="${esc(d[field])}">
     <button type="button" data-act="step" data-field="${field}" data-step="${step}" aria-label="${label}: больше">+</button></div></div>`;
-  return `<form id="set-form" data-id="${esc(ex.id)}" novalidate>
-      <h2>Подход ${number}</h2>
-      <div class="two">${stepper('weight', 'Вес, кг', 2.5, 'decimal')}${stepper('reps', 'Повторы', 1, 'numeric')}</div>
+  return `<div class="two">${stepper('weight', 'Вес, кг', 2.5, 'decimal')}${stepper('reps', 'Повторы', 1, 'numeric')}</div>
       <fieldset><legend>Как было</legend><div class="efforts">${EFFORTS.map((e) =>
-        `<label class="${e.id}"><input type="radio" name="effort" value="${e.id}" ${d.effort === e.id ? 'checked' : ''}><span>${e.label}</span></label>`).join('')}</div></fieldset>
+        `<label class="${e.id}"><input type="radio" name="effort" value="${e.id}" ${d.effort === e.id ? 'checked' : ''}><span>${e.label}</span></label>`).join('')}</div></fieldset>`;
+}
+
+/** Форма записи подхода: одна и та же в упражнении и в тренировке. */
+const setForm = (ex, number) => `<form id="set-form" data-id="${esc(ex.id)}" novalidate>
+      <h2>Подход ${number}</h2>
+      ${number === 1 ? adviceHtml(ex) : ''}
+      ${setFields(ui.draft, 'f')}
       <button class="primary">Записать подход</button>
     </form>`;
+
+/** День, к которому относятся новые подходы: у тренировки за полночь это день её начала. */
+const currentDay = () => { const live = activeWorkout(data); return live ? workoutDay(live) : ui.today; };
+
+const ADVICE = { up: 'Попробуй больше', same: 'Оставь как было', down: 'Возьми полегче' };
+function adviceHtml(ex) {
+  const tip = suggest(setsOf(ex.id), currentDay());
+  if (!tip) return '';
+  return `<div class="advice"><p><strong>${ADVICE[tip.kind]}: ${setText(tip)}</strong>${tip.reason}</p>
+    <button type="button" class="link" data-act="advice" data-id="${esc(ex.id)}">Подставить</button></div>`;
+}
+
+// ---------- График ----------
+
+let chart = null; // точки графика на экране: нужны, чтобы показать ту, на которую нажали
+const dayMonth = (key) => parseKey(key).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
+const fullDate = (key) => parseKey(key).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' }).replace(' г.', '');
+const segments = (act, options, selected) => `<div class="segments">${options.map(([id, label]) =>
+  `<button type="button" data-act="${act}" data-id="${id}" aria-pressed="${id === selected}">${label}</button>`).join('')}</div>`;
+const signed = (n) => (n > 0 ? '+' : '−') + num(Math.abs(n));
+
+function progressHtml(ex) {
+  chart = null;
+  const sets = setsOf(ex.id);
+  if (!sets.length) return '';
+  const weighted = sets.some((s) => s.weight > 0);
+  const metric = weighted ? ui.metric : 'reps';
+  const unit = weighted ? 'кг' : 'повт.';
+  const all = progressPoints(sets, metric);
+  const wide = spanDays(all) >= 90; // за короткий срок выбирать период незачем
+  const points = wide ? lastDays(all, ui.range, ui.today) : all;
+  const controls = `${weighted ? segments('metric', [['weight', 'Вес'], ['max', 'Максимум на раз']], metric) : ''}
+    ${wide ? segments('range', [[90, '3 месяца'], [365, 'Год'], [0, 'Всё время']], ui.range) : ''}`;
+  if (points.length < 2) {
+    return `<section><h2>Прогресс</h2>${wide ? controls : ''}<p class="hint">${wide
+      ? 'За этот период меньше двух тренировок.' : 'График появится после второй тренировки с этим упражнением.'}</p></section>`;
+  }
+  const { ticks, dots } = chartLayout(points, !weighted);
+  chart = { dots, unit };
+  const diff = Math.round((points.at(-1).value - points[0].value) * 10) / 10;
+  const since = `с ${fullDate(points[0].date)}`;
+  const right = CHART.width - CHART.right, base = CHART.height - CHART.bottom;
+  return `<section><h2>Прогресс</h2>
+    ${controls}
+    <div class="panel chart">
+      <p class="readout" role="status"></p>
+      <svg viewBox="0 0 ${CHART.width} ${CHART.height}" tabindex="0" role="img" aria-label="График: ${dots.length} дней тренировок, от ${num(points[0].value)} до ${num(points.at(-1).value)} ${unit}. Стрелки влево и вправо выбирают день.">
+        ${ticks.map((t) => `<line class="gridline" x1="${CHART.left}" x2="${right}" y1="${t.y}" y2="${t.y}"/><text x="${CHART.left - 8}" y="${t.y + 4}" text-anchor="end">${num(t.value)}</text>`).join('')}
+        <text x="${CHART.left}" y="${CHART.height - 5}">${dayMonth(points[0].date)}</text>
+        <text x="${right}" y="${CHART.height - 5}" text-anchor="end">${dayMonth(points.at(-1).date)}</text>
+        <line class="cross" y1="${CHART.top}" y2="${base}"/>
+        <polyline points="${dots.map((d) => `${d.x.toFixed(1)},${d.y.toFixed(1)}`).join(' ')}"/>
+        ${dots.length <= 30 ? dots.map((d) => `<circle cx="${d.x}" cy="${d.y}" r="2.5"/>`).join('') : ''}
+        <circle class="picked" r="5"/>
+      </svg>
+      <p class="hint">${diff ? `${signed(diff)} ${unit} ${since}.` : `Без изменений ${since}.`}${metric === 'max' ? ' Сколько ты примерно поднял бы на один раз. Растёт и от веса, и от повторов.' : ''}</p>
+    </div></section>`;
+}
+
+/** Показывает на графике день и его значение. */
+function pickDot(dot) {
+  const box = main.querySelector('.chart');
+  if (!box || !chart) return;
+  chart.picked = dot;
+  const cross = box.querySelector('.cross'), mark = box.querySelector('.picked');
+  cross.setAttribute('x1', dot.x); cross.setAttribute('x2', dot.x);
+  mark.setAttribute('cx', dot.x); mark.setAttribute('cy', dot.y);
+  box.querySelector('.readout').innerHTML = `<b>${num(dot.value)}\u00a0${chart.unit}</b> ${fullDate(dot.date)}`;
 }
 
 function exerciseScreen(ex) {
@@ -124,13 +203,14 @@ function exerciseScreen(ex) {
     <div class="panel">${setForm(ex, today.length + 1)}</div>
     <section><h2>Сегодня${today.length ? `: ${plural(today.length, 'подход', 'подхода', 'подходов')}` : ''}</h2>
       ${today.length ? `<ol class="sets">${today.map((s, i) => setRow(s, i, true)).join('')}</ol>` : '<p class="hint">Подходов ещё нет.</p>'}</section>
+    ${progressHtml(ex)}
     ${past.length ? `<section><h2>История</h2>${past.map(([date, sets]) =>
       `<h3>${niceDate(date)}</h3><ol class="sets">${sets.map((s, i) => setRow(s, i, false)).join('')}</ol>`).join('')}</section>` : ''}`;
 }
 
 // ---------- Тренировка ----------
 
-const workoutTitle = (w) => w.muscles.map(muscleName).join(', ') || 'Тренировка';
+const workoutTitle = (w) => (w.title ? esc(w.title) : '') || w.muscles.map(muscleName).join(', ') || 'Тренировка';
 const totalsHtml = (sets, ms) => {
   const { count, volume } = totals(sets);
   return `<dl class="stats"><div><dt>Время</dt><dd>${duration(ms)}</dd></div>
@@ -140,12 +220,26 @@ const totalsHtml = (sets, ms) => {
 
 function startScreen() {
   const past = data.workouts.filter((w) => w.end).reverse();
+  const last = past[0];
+  const canRepeat = last && (last.exercises?.length
+    ? !data.programs.some((p) => p.name === last.title) : last.muscles.length);
   return `<header><h1>Тренировка</h1></header>
+    ${backupDue(data, Date.now()) ? `<div class="panel notice"><strong>Сохрани резервную копию</strong>
+      <p class="hint">Записи хранятся только на этом телефоне. ${data.settings.backupAt ? `Последняя копия: ${niceDate(dateKey(new Date(data.settings.backupAt)))}.` : 'Копии ещё не было.'}</p>
+      <div class="two"><button type="button" class="secondary" data-act="later">Позже</button>
+      <button type="button" class="secondary strong" data-act="export">Сохранить</button></div></div>` : ''}
+    <section><div class="row"><h2>Мои программы</h2><button type="button" class="link" data-act="new-program">Создать</button></div>
+      ${data.programs.map((p) => `<div class="card program"><div><strong>${esc(p.name)}</strong>
+        <p class="hint">${p.exercises.map((id) => esc(findExercise(id).name)).join(', ') || 'Упражнений не осталось'}</p></div>
+        <div class="two"><button type="button" class="secondary" data-act="edit-program" data-id="${esc(p.id)}" aria-label="Изменить: ${esc(p.name)}">Изменить</button>
+        <button type="button" class="secondary strong" data-act="start-program" data-id="${esc(p.id)}" aria-label="Начать: ${esc(p.name)}">Начать</button></div></div>`).join('')
+        || '<p class="hint">Собери список упражнений, например «День ног», и начинай с него одним нажатием.</p>'}</section>
+    <section><h2>По группам мышц</h2></section>
     ${bodyHtml(ui.pick)}
     ${chipsHtml('muscle', ui.pick)}
     <button type="button" class="primary" data-act="start">Начать тренировку</button>
-    ${past.length && !ui.pick.length && past[0].muscles.length
-      ? `<button type="button" class="secondary again" data-act="repeat">Повторить: ${workoutTitle(past[0])}</button>`
+    ${canRepeat && !ui.pick.length
+      ? `<button type="button" class="secondary again" data-act="repeat">Повторить: ${workoutTitle(last)}</button>`
       : `<p class="hint">${ui.pick.length ? ui.pick.map(muscleName).join(', ') : 'Нажми на мышцы, которые тренируешь сегодня. Группы можно менять и по ходу.'}</p>`}
     ${past.length ? `<section><h2>Прошлые тренировки</h2>${past.slice(0, 20).map((w) =>
       `<button type="button" class="card" data-act="workout" data-id="${esc(w.id)}"><span class="date">${niceDate(workoutDay(w))}, ${time(w.start)}</span>
@@ -168,14 +262,20 @@ function liveScreen(workout) {
   const sets = setsOfWorkout(data, workout.id);
   const { count, volume } = totals(sets);
   const sections = workoutSections(data, workout);
+  const planned = programSection(data, workout);
+  const { rest } = data.settings;
   return `<header class="live"><h1 class="clock" role="timer" aria-label="Время тренировки" data-clock="${workout.start}"></h1>
       <button type="button" class="secondary" data-act="finish">Завершить</button>
-      <p>${count ? `Отдых <b data-clock="${sets.at(-1).ts}"></b> · ${plural(count, 'подход', 'подхода', 'подходов')}${volume ? ` · ${volume.toLocaleString('ru-RU')} кг` : ''}` : `Началась в ${time(workout.start)}`}</p></header>
+      ${count ? `<p class="rest"><span id="rest-label" role="status">Отдых</span> <b data-clock="${sets.at(-1).ts}"></b></p>` : ''}
+      <button type="button" class="link goal" data-act="rest">${rest ? `Цель ${clock(rest * 1000)}` : 'Задать отдых'}</button>
+      ${count && rest ? '<div class="bar" aria-hidden="true"><i id="rest-bar"></i></div>' : ''}
+      <p class="sum">${count ? `${plural(count, 'подход', 'подхода', 'подходов')}${volume ? ` · ${volume.toLocaleString('ru-RU')} кг` : ''}` : `Началась в ${time(workout.start)}`}</p></header>
+    ${planned.length ? `<section><h2>${esc(workout.title ?? 'Программа')}</h2>${planned.map((x) => liveExercise(workout, x)).join('')}</section>` : ''}
     ${sections.map(({ muscle, exercises }) => `<section>
       <div class="row"><h2>${muscleName(muscle)}</h2><button type="button" class="link" data-act="new-exercise" data-id="${muscle}">Добавить упражнение</button></div>
-      ${exercises.map((x) => liveExercise(workout, x)).join('') || '<p class="hint">Здесь пока нет упражнений. Добавь первое.</p>'}</section>`).join('')}
+      ${exercises.map((x) => liveExercise(workout, x)).join('') || `<p class="hint">${planned.some((x) => x.exercise.muscle === muscle) ? 'Остальные упражнения этой группы уже в программе.' : 'Здесь пока нет упражнений. Добавь первое.'}</p>`}</section>`).join('')}
     <section><h2>Группы мышц</h2>
-      ${sections.length ? '' : '<p class="hint">Выбери, что тренируешь, и появятся упражнения.</p>'}
+      ${sections.length || planned.length ? '' : '<p class="hint">Выбери, что тренируешь, и появятся упражнения.</p>'}
       ${chipsHtml('live-muscle', sections.map((s) => s.muscle))}</section>`;
 }
 
@@ -183,6 +283,38 @@ function liveScreen(workout) {
 function tick() {
   const now = Date.now();
   document.querySelectorAll('[data-clock]').forEach((el) => { el.textContent = clock(now - el.dataset.clock); });
+  restTick(now);
+}
+
+/** Отдых: полоса до цели, а когда время вышло, подсветка экрана. */
+function restTick(now) {
+  const live = activeWorkout(data);
+  const last = live && setsOfWorkout(data, live.id).at(-1)?.ts;
+  const goal = data.settings.rest * 1000;
+  const passed = now - last;
+  const resting = Boolean(last && goal);
+  const over = resting && passed >= goal && passed < goal + 10 * 60000; // дальше это уже не отдых
+  document.body.classList.toggle('rest-over', over && ui.tab === 'workout');
+  document.querySelector('#tab-clock').classList.toggle('over', over);
+  const label = main.querySelector('#rest-label'), bar = main.querySelector('#rest-bar');
+  const text = over ? 'Пора начинать' : 'Отдых';
+  if (label && label.textContent !== text) label.textContent = text;
+  if (bar) bar.style.width = `${Math.min(100, (passed / goal) * 100)}%`;
+  keepAwake(resting && passed < goal + 60000 && ui.tab === 'workout' && !document.hidden, last);
+}
+
+/** Не даёт экрану погаснуть, пока идёт отдых: иначе подсветку не увидеть. */
+let wakeLock = null, wakeAsked = false, wakeRefused = null;
+async function keepAwake(wanted, restId) {
+  if (!wanted) { wakeLock?.release().catch(() => {}); wakeLock = null; return; }
+  if (wakeLock || wakeAsked || wakeRefused === restId || !navigator.wakeLock) return;
+  wakeAsked = true;
+  try {
+    const lock = await navigator.wakeLock.request('screen');
+    wakeLock = lock;
+    lock.addEventListener('release', () => { if (wakeLock === lock) wakeLock = null; });
+  } catch { wakeRefused = restId; } // например, режим энергосбережения: до следующего подхода не просим
+  wakeAsked = false;
 }
 
 const WEEK = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
@@ -214,7 +346,7 @@ function calendarScreen() {
     <section><h2>Резервная копия</h2>
       <div class="two"><button type="button" class="secondary" data-act="export">Сохранить</button>
       <button type="button" class="secondary" data-act="import">Загрузить</button></div>
-      <p class="hint">Записи хранятся только на этом телефоне.</p></section>`;
+      <p class="hint">Записи хранятся только на этом телефоне. ${data.settings.backupAt ? `Последняя копия: ${niceDate(dateKey(new Date(data.settings.backupAt)))}.` : 'Копии ещё не было.'}</p></section>`;
 }
 
 function render() {
@@ -228,6 +360,7 @@ function render() {
   document.querySelectorAll('[data-act="tab"]').forEach((b) =>
     b.toggleAttribute('aria-current', b.dataset.id === ui.tab));
   document.querySelector('#tab-clock').innerHTML = live ? `<small data-clock="${live.start}"></small>` : '';
+  if (chart && main.querySelector('.chart')) pickDot(chart.dots.at(-1));
   tick();
 }
 
@@ -264,6 +397,69 @@ const setsByExercise = (sets) => [...new Set(sets.map((s) => s.exerciseId))].map
 const sheetTitle = (text) =>
   `<div class="row"><h2>${text}</h2><button type="button" class="x" data-act="close" aria-label="Закрыть">×</button></div>`;
 
+/** back — шторка, из которой открыли исправление: после сохранения вернёмся в неё. */
+function editSheet(id, back) {
+  const s = data.sets.find((x) => x.id === id);
+  if (!s) return render(); // удалили в другой вкладке
+  ui.edit = { weight: num(s.weight), reps: String(s.reps), effort: s.effort };
+  ui.afterEdit = back;
+  openSheet(`<form id="edit-form" data-id="${esc(id)}" novalidate>${sheetTitle('Исправить подход')}
+    <p class="hint">${esc(findExercise(s.exerciseId).name)}, ${niceDate(s.date)}</p>
+    ${setFields(ui.edit, 'x')}
+    <p class="error" role="alert"></p>
+    <button class="primary">Сохранить</button>
+    <button type="button" class="danger" data-act="del-edited" data-id="${esc(id)}">Удалить подход</button></form>`);
+}
+
+/** Закрывает исправление: возвращает прежнюю шторку, если её запись ещё есть. */
+function leaveEdit() {
+  const back = ui.afterEdit;
+  ui.edit = ui.afterEdit = null;
+  render();
+  if (back && (back.kind !== 'workout' || data.workouts.some((w) => w.id === back.id))) {
+    (back.kind === 'workout' ? workoutSheet : daySheet)(back.id);
+  } else sheet.close();
+}
+
+function restSheet() {
+  const { rest } = data.settings;
+  const options = [60, 90, 120, 180, 240, 300];
+  if (rest && !options.includes(rest)) options.push(rest);
+  openSheet(`${sheetTitle('Отдых между подходами')}
+    <p class="hint">Когда время выйдет, экран подсветится зелёным. Пока идёт отдых, экран сам не погаснет.</p>
+    <div class="options">${options.sort((a, b) => a - b).map((s) =>
+      `<button type="button" class="secondary" data-act="set-rest" data-id="${s}" aria-pressed="${s === rest}">${clock(s * 1000)}</button>`).join('')}</div>
+    <button type="button" class="secondary again" data-act="set-rest" data-id="0" aria-pressed="${!rest}">Без цели</button>`);
+}
+
+/** Программа: порядок упражнений такой, в каком их выбирали. */
+function programSheet() {
+  const d = ui.program;
+  const muscle = MUSCLES.find((m) => m.id === d.muscle);
+  const own = data.exercises.filter((e) => e.muscle === d.muscle);
+  const names = own.map((e) => e.name);
+  const choice = [...own, ...muscle.ideas.filter((n) => !names.includes(n)).map((name) => ({ name }))];
+  const top = sheet.open ? sheet.scrollTop : 0;
+  const chips = sheet.querySelector('.chips')?.scrollLeft ?? 0;
+  openSheet(`<form id="program-form" novalidate>${sheetTitle(d.id ? 'Изменить программу' : 'Новая программа')}
+    <div class="field"><label for="p-name">Название</label><input id="p-name" name="program" maxlength="60" autocomplete="off" placeholder="День ног" value="${esc(d.name)}"></div>
+    ${d.items.length ? `<h3>Упражнения по порядку</h3><ol class="sets">${d.items.map((x, i) => `<li><span class="n">${i + 1}</span><b>${esc(x.name)}</b>
+      <button type="button" class="x up" data-act="program-up" data-id="${i}" aria-label="Выше: ${esc(x.name)}" ${i ? '' : 'disabled'}>↑</button>
+      <button type="button" class="x" data-act="program-remove" data-id="${i}" aria-label="Убрать: ${esc(x.name)}">×</button></li>`).join('')}</ol>` : ''}
+    <h3>Добавить упражнения</h3>
+    ${chipsHtml('program-muscle', [d.muscle])}
+    <div class="ideas">${choice.map((e) => `<button type="button" data-act="program-pick" data-id="${esc(e.name)}" aria-pressed="${d.items.some((x) => (e.id ? x.id === e.id : x.name === e.name && x.muscle === d.muscle))}">${esc(e.name)}</button>`).join('')}</div>
+    <p class="error" role="alert"></p>
+    <button class="primary">Сохранить</button>
+    ${d.id ? '<button type="button" class="danger" data-act="del-program">Удалить программу</button>' : ''}</form>`);
+  sheet.scrollTop = top;
+  sheet.querySelector('.chips').scrollLeft = chips;
+}
+
+const newProgram = (name, exercises) => ({
+  id: null, name, muscle: exercises[0]?.muscle ?? muscleIds[0], items: exercises.map(({ id, name: n, muscle }) => ({ id, name: n, muscle })),
+});
+
 function finishSheet() {
   const workout = activeWorkout(data);
   if (!workout) return render(); // завершили в другой вкладке
@@ -281,9 +477,11 @@ function finishSheet() {
 function workoutSheet(id) {
   const workout = data.workouts.find((w) => w.id === id);
   const sets = setsOfWorkout(data, id);
+  ui.sheetFrom = { kind: 'workout', id };
   openSheet(`${sheetTitle(niceDate(workoutDay(workout)))}
     <p class="hint">${workoutTitle(workout)}, ${time(workout.start)}–${time(workout.end)}</p>
     ${totalsHtml(sets, workout.end - workout.start)}${setsByExercise(sets)}
+    <button type="button" class="secondary again" data-act="to-program" data-id="${esc(id)}">Сделать программой</button>
     <button type="button" class="danger" data-act="del-workout" data-id="${esc(id)}">Удалить тренировку</button>`);
 }
 
@@ -291,6 +489,7 @@ function daySheet(key) {
   const sets = data.sets.filter((s) => s.date === key).sort((a, b) => a.ts - b.ts);
   const workouts = data.workouts.filter((w) => w.end && workoutDay(w) === key);
   const status = dayStatus(data, key, ui.today);
+  ui.sheetFrom = { kind: 'day', id: key };
   const option = (mark, label, on) =>
     `<button type="button" class="secondary" data-act="mark" data-id="${mark}" data-day="${key}" aria-pressed="${on}">${label}</button>`;
   openSheet(`${sheetTitle(niceDate(key))}
@@ -319,8 +518,8 @@ function openExercise(id) {
   scrollTo(0, 0);
 }
 
-function begin(muscles) {
-  if (!change((d) => Object.assign(d, startWorkout(d, { id: uid(), start: Date.now(), muscles })))) return;
+function begin(muscles, title, exercises) {
+  if (!change((d) => Object.assign(d, startWorkout(d, { id: uid(), start: Date.now(), muscles, title, exercises })))) return;
   ui.pick = []; ui.liveId = null;
   render(); scrollTo(0, 0);
 }
@@ -338,7 +537,60 @@ const actions = {
     render();
   },
   start: () => begin(ui.pick),
-  repeat: () => begin(data.workouts.findLast((w) => w.end).muscles),
+  repeat: () => {
+    const last = data.workouts.findLast((w) => w.end);
+    if (last.exercises?.length) begin([], last.title, last.exercises); else begin(last.muscles);
+  },
+  'start-program': (id) => {
+    const p = data.programs.find((x) => x.id === id);
+    if (!p.exercises.length) return actions['edit-program'](id);
+    begin([], p.name, p.exercises);
+  },
+  'new-program': () => { ui.program = newProgram('', []); programSheet(); },
+  'edit-program': (id) => {
+    const p = data.programs.find((x) => x.id === id);
+    ui.program = { ...newProgram(p.name, p.exercises.map(findExercise)), id };
+    programSheet();
+  },
+  'to-program': (id) => {
+    const used = [...new Set(setsOfWorkout(data, id).map((s) => s.exerciseId))];
+    ui.program = newProgram('', used.map(findExercise));
+    programSheet();
+  },
+  'program-muscle': (id) => { ui.program.muscle = id; programSheet(); },
+  'program-pick': (name) => {
+    const d = ui.program;
+    const own = data.exercises.find((e) => e.muscle === d.muscle && e.name === name);
+    const at = d.items.findIndex((x) => (own ? x.id === own.id : x.name === name && x.muscle === d.muscle));
+    if (at >= 0) d.items.splice(at, 1);
+    else d.items.push({ id: own?.id ?? uid(), name, muscle: d.muscle });
+    programSheet();
+  },
+  'program-up': (i) => { const { items } = ui.program; items.splice(i - 1, 0, ...items.splice(i, 1)); programSheet(); },
+  'program-remove': (i) => { ui.program.items.splice(i, 1); programSheet(); },
+  'del-program': () => {
+    if (!confirm(`Удалить программу «${ui.program.name}»? Упражнения и записи останутся.`)) return;
+    const saved = change((d) => { d.programs = d.programs.filter((p) => p.id !== ui.program.id); });
+    sheet.close();
+    if (saved) { render(); toast('Программа удалена'); }
+  },
+  rest: restSheet,
+  'set-rest': (seconds) => {
+    const rest = Number(seconds);
+    if (validRest(rest)) change((d) => { d.settings.rest = rest; });
+    sheet.close(); render();
+  },
+  advice: (id) => {
+    const tip = suggest(setsOf(id), currentDay());
+    if (!tip) return;
+    ui.draft.weight = num(tip.weight); ui.draft.reps = String(tip.reps);
+    for (const f of ['weight', 'reps']) main.querySelector(`[data-draft=${f}]`).value = ui.draft[f];
+  },
+  metric: (id) => { ui.metric = id; render(); },
+  range: (id) => { ui.range = Number(id); render(); },
+  'edit-set': (id) => editSheet(id, sheet.open ? ui.sheetFrom : null),
+  'del-edited': (id) => { if (deleteSet(id)) leaveEdit(); },
+  later: () => { change((d) => { d.settings.laterAt = Date.now(); }); render(); },
   'live-open': (id) => {
     ui.liveId = ui.liveId === id ? null : id;
     if (ui.liveId) fillDraft(id);
@@ -378,15 +630,11 @@ const actions = {
   idea: (name) => { sheet.querySelector('[name=name]').value = name; },
   step: (_, el) => {
     const { field, step } = el.dataset;
-    ui.draft[field] = num(stepValue(ui.draft[field], Number(step), field === 'reps' ? 1 : 0));
-    main.querySelector(`[data-draft=${field}]`).value = ui.draft[field];
+    const d = draftOf(el);
+    d[field] = num(stepValue(d[field], Number(step), field === 'reps' ? 1 : 0));
+    el.closest('form').querySelector(`[data-draft=${field}]`).value = d[field];
   },
-  'del-set': (id) => {
-    const removed = data.sets.find((s) => s.id === id);
-    if (!change((d) => { d.sets = d.sets.filter((s) => s.id !== id); })) return;
-    render();
-    toast('Подход удалён', () => { change((d) => d.sets.push(removed)); render(); });
-  },
+  'del-set': (id) => { if (deleteSet(id)) render(); },
   'del-exercise': () => {
     const ex = findExercise(ui.exerciseId);
     if (!confirm(`Удалить «${ex.name}» и все его подходы? Вернуть их будет нельзя. Дни тренировок в календаре останутся.`)) return;
@@ -409,9 +657,22 @@ const actions = {
 };
 
 async function exportData() {
-  try { await shareFile(`trenirovki-${ui.today}.json`, JSON.stringify(data, null, 2)); }
-  catch { toast('Не получилось сохранить копию'); }
+  const at = Date.now();
+  try {
+    if (!await shareFile(`trenirovki-${ui.today}.json`, JSON.stringify(data, null, 2))) return;
+  } catch { return toast('Не получилось сохранить копию'); }
+  if (change((d) => { d.settings.backupAt = at; })) render();
 }
+
+function deleteSet(id) {
+  let undo;
+  const saved = change((d) => { const r = removeSet(d, id); undo = r.undo; Object.assign(d, r.data); });
+  if (saved) toast('Подход удалён', () => { change((d) => Object.assign(d, undo(d))); render(); });
+  return saved;
+}
+
+/** Форма нового подхода и форма исправления хранят ввод отдельно. */
+const draftOf = (el) => (el.closest('form')?.id === 'edit-form' ? ui.edit : ui.draft);
 
 /** Мышцы на фигуре узкие: при промахе пальцем берём ближайшую рядом. */
 function nearMuscle(x, y) {
@@ -438,28 +699,78 @@ document.addEventListener('click', (e) => {
 });
 
 document.addEventListener('input', (e) => {
-  if (e.target.dataset.draft) ui.draft[e.target.dataset.draft] = e.target.value;
-  if (e.target.name === 'effort') ui.draft.effort = e.target.value;
+  if (e.target.dataset.draft) draftOf(e.target)[e.target.dataset.draft] = e.target.value;
+  if (e.target.name === 'effort') draftOf(e.target).effort = e.target.value;
+  if (e.target.name === 'program') ui.program.name = e.target.value;
 });
 
 document.addEventListener('submit', (e) => {
   e.preventDefault();
   if (e.target.id === 'set-form') addSet(e.target.dataset.id);
   if (e.target.id === 'exercise-form') saveExercise(e.target);
+  if (e.target.id === 'edit-form') saveEdit(e.target);
+  if (e.target.id === 'program-form') saveProgram(e.target);
 });
+
+/** График: палец или мышь выбирает ближайший день, с клавиатуры стрелки. */
+for (const type of ['pointerdown', 'pointermove']) document.addEventListener(type, (e) => {
+  const svg = chart && e.target.closest?.('.chart svg');
+  if (!svg) return;
+  const r = svg.getBoundingClientRect();
+  pickDot(nearestDot(chart.dots, ((e.clientX - r.left) / r.width) * CHART.width));
+});
+document.addEventListener('keydown', (e) => {
+  const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+  if (!step || !chart || !e.target.closest?.('.chart svg')) return;
+  e.preventDefault();
+  pickDot(chart.dots[chart.dots.indexOf(chart.picked) + step] ?? chart.picked);
+});
+
+/** Проверяет ввод. Вернёт подход или { error }. */
+function readSet(d) {
+  const weight = d.weight.trim() === '' ? 0 : parseNumber(d.weight);
+  const reps = parseNumber(d.reps);
+  if (weight === null || !validWeight(weight)) return { error: 'Вес должен быть числом от 0 до 1000' };
+  if (reps === null || !validReps(reps)) return { error: 'Повторы должны быть целым числом от 1' };
+  return { weight, reps, effort: d.effort };
+}
+
+function saveEdit(form) {
+  const fail = (text) => { form.querySelector('.error').textContent = text; };
+  const fields = readSet(ui.edit);
+  if (fields.error) return fail(fields.error);
+  if (!change((d) => { Object.assign(d.sets.find((s) => s.id === form.dataset.id) ?? {}, fields); })) return fail(SAVE_ERROR);
+  leaveEdit();
+  toast('Подход исправлен');
+}
+
+function saveProgram(form) {
+  const fail = (text) => { form.querySelector('.error').textContent = text; };
+  const { id, items } = ui.program;
+  const name = ui.program.name.trim();
+  if (!name) return fail('Впиши название программы');
+  if (!items.length) return fail('Выбери хотя бы одно упражнение');
+  const saved = change((d) => {
+    // Упражнения из подсказок появляются в списке только вместе с программой.
+    for (const x of items) if (!d.exercises.some((e) => e.id === x.id)) d.exercises.push({ ...x, record: null, comfort: null });
+    const fields = { name, exercises: items.map((x) => x.id) };
+    const existing = d.programs.find((p) => p.id === id);
+    if (existing) Object.assign(existing, fields); else d.programs.push({ id: uid(), ...fields });
+  });
+  if (!saved) return fail(SAVE_ERROR);
+  sheet.close(); render(); toast('Программа сохранена');
+}
 
 function addSet(exerciseId) {
   refreshToday();
-  const weight = ui.draft.weight.trim() === '' ? 0 : parseNumber(ui.draft.weight);
-  const reps = parseNumber(ui.draft.reps);
-  if (weight === null || !validWeight(weight)) return toast('Вес должен быть числом от 0 до 1000');
-  if (reps === null || !validReps(reps)) return toast('Повторы должны быть целым числом от 1');
+  const fields = readSet(ui.draft);
+  if (fields.error) return toast(fields.error);
   const ex = findExercise(exerciseId);
   const live = activeWorkout(data);
   const { record } = exerciseStats(ex, data.sets);
   const set = {
     id: uid(), exerciseId: ex.id, date: live ? workoutDay(live) : ui.today,
-    weight, reps, effort: ui.draft.effort, ts: Date.now(), ...(live && { workoutId: live.id }),
+    ...fields, ts: Date.now(), ...(live && { workoutId: live.id }),
   };
   if (!change((d) => d.sets.push(set))) return;
   render();
@@ -503,9 +814,12 @@ document.querySelector('#import-file').addEventListener('change', async (e) => {
       [skipped.exercises, 'упражнение', 'упражнения', 'упражнений'], [skipped.sets, 'подход', 'подхода', 'подходов'],
       [skipped.marks, 'отметка дня', 'отметки дней', 'отметок дней'], [skipped.plan, 'запись плана', 'записи плана', 'записей плана'],
       [skipped.workouts, 'тренировка', 'тренировки', 'тренировок'],
+      [skipped.programs, 'программа', 'программы', 'программ'],
     ].filter(([n]) => n > 0).map((args) => plural(...args)).join(', ');
     if (!confirm(`Заменить текущие записи копией? В ней: ${plural(next.exercises.length, 'упражнение', 'упражнения', 'упражнений')}, ${plural(next.sets.length, 'подход', 'подхода', 'подходов')}.${lost ? ` Не загрузятся, потому что повреждены или не подходят: ${lost}.` : ''}`)) return;
-    if (change((d) => Object.assign(d, next))) { render(); toast('Копия загружена'); }
+    // Файл с копией уже есть, поэтому напоминать о ней рано. В старых копиях нет настроек: оставляем текущие.
+    const settings = { ...(raw.settings ? next : data).settings, backupAt: Date.now() };
+    if (change((d) => Object.assign(d, next, { settings }))) { render(); toast('Копия загружена'); }
   } catch { toast('Не получилось: это не резервная копия приложения'); }
 });
 
