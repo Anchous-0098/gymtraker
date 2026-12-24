@@ -1,0 +1,8 @@
+node_modules/
+mobile/
+.DS_Store
+*.apk
+*.keystore
+*.jks
+.env*
+trenirovki-*.json
